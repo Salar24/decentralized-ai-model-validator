@@ -1,0 +1,18 @@
+# Sensitive — credentials and keys
+servers.md
+public_keys.json
+SENSITIVE_NOTES.md
+*.pem
+
+# Claude internal
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.env
+
+# Logs
+*.log
