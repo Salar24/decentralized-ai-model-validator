@@ -57,16 +57,15 @@ def api_my_history():
     try:
         resp = requests.get(f"{SERVER_BASE}/resolved", timeout=10)
         resp.raise_for_status()
+        all_resolved = resp.json()
+        mine = {
+            pid: record
+            for pid, record in all_resolved.items()
+            if NODE_ID in record.get("votes", {})
+        }
+        return jsonify(mine)
     except Exception as exc:
         return jsonify({"error": f"Could not reach server: {exc}"}), 502
-
-    all_resolved = resp.json()
-    mine = {
-        pid: record
-        for pid, record in all_resolved.items()
-        if NODE_ID in record.get("votes", {})
-    }
-    return jsonify(mine)
 
 
 @app.route("/api/integrity")

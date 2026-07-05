@@ -48,6 +48,20 @@ class TestClientDashboard(unittest.TestCase):
 
         self.assertEqual(resp.get_json(), {"p1": {"status": "pending"}})
 
+    def test_api_pending_handles_unreachable_server(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/pending")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
     def test_api_precheck_proxies_local(self):
         def fake_get(url, timeout=None):
             self.assertTrue(url.endswith("/precheck/p1"))
@@ -61,6 +75,20 @@ class TestClientDashboard(unittest.TestCase):
             self.dashboard_module.requests.get = original_get
 
         self.assertEqual(resp.get_json()["decision"], "approve")
+
+    def test_api_precheck_handles_unreachable_local(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/precheck/p1")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
 
     def test_api_cast_vote_forwards_to_local(self):
         forwarded = {}
@@ -83,6 +111,22 @@ class TestClientDashboard(unittest.TestCase):
         self.assertTrue(forwarded["url"].endswith("/cast-vote"))
         self.assertEqual(forwarded["json"], {"proposal_id": "p1", "vote": "approve"})
 
+    def test_api_cast_vote_handles_unreachable_local(self):
+        def fake_post(url, json=None, timeout=None):
+            raise Exception("connection refused")
+
+        original_post = self.dashboard_module.requests.post
+        self.dashboard_module.requests.post = fake_post
+        try:
+            resp = self.client.post(
+                "/api/cast-vote", json={"proposal_id": "p1", "vote": "approve"}
+            )
+        finally:
+            self.dashboard_module.requests.post = original_post
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
     def test_api_propose_forwards_to_local(self):
         forwarded = {}
 
@@ -101,6 +145,20 @@ class TestClientDashboard(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(forwarded["url"].endswith("/propose"))
         self.assertEqual(resp.get_json()["proposal_id"], "new-id")
+
+    def test_api_propose_handles_unreachable_local(self):
+        def fake_post(url, json=None, timeout=None):
+            raise Exception("connection refused")
+
+        original_post = self.dashboard_module.requests.post
+        self.dashboard_module.requests.post = fake_post
+        try:
+            resp = self.client.post("/api/propose", json={"proposal": {"name": "x"}})
+        finally:
+            self.dashboard_module.requests.post = original_post
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
 
     def test_api_my_history_filters_to_this_node(self):
         def fake_get(url, timeout=None):
@@ -123,6 +181,38 @@ class TestClientDashboard(unittest.TestCase):
         self.assertIn("p1", body)
         self.assertNotIn("p2", body)
 
+    def test_api_my_history_handles_unreachable_server(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/my-history")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
+    def test_api_my_history_handles_malformed_body(self):
+        class BadJsonResponse(FakeResponse):
+            def json(self):
+                raise ValueError("not valid json")
+
+        def fake_get(url, timeout=None):
+            return BadJsonResponse({})
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/my-history")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
     def test_api_integrity_proxies_local(self):
         def fake_get(url, timeout=None):
             self.assertTrue(url.endswith("/integrity-status"))
@@ -136,6 +226,20 @@ class TestClientDashboard(unittest.TestCase):
             self.dashboard_module.requests.get = original_get
 
         self.assertEqual(resp.get_json()["last_signed_root"], "abc")
+
+    def test_api_integrity_handles_unreachable_local(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/integrity")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
 
 
 if __name__ == "__main__":
