@@ -64,22 +64,55 @@ direct reproduction:
 BOM was also stripped from the repo copy. Deployed to all 5 nodes, processes
 restarted, re-verified with a real proposal (see above).
 
+## Update 2026-07-05 (later same day) — async human-in-the-loop consensus phase
+
+Shipped and live-verified against the real 5-node cluster: consensus is no longer
+fully automatic. A proposal now goes **pending**, each validator's dashboard-facing
+`/cast-vote` re-derives `validator.py`'s findings itself (never trusting a caller's
+claimed reasons) and a human's vote is what counts. Quorum resolves early (3
+approvals → deploy, or enough rejections that 3 is impossible → reject without
+waiting on stragglers), bundling a certificate of the approving signatures. The
+Merkle log now persists to disk (`server/merkle.py`'s `log_path`) and survives a
+restart — confirmed live: identical root and all entries intact after an actual
+server restart. Every 60s the server pushes the full log to all 4 validators, who
+independently recompute the root and check history is an unchanged prefix before
+signing — confirmed live, including a real tamper-detection trigger (a fabricated
+sync was correctly rejected and flagged, not silently accepted). A reusable
+`deploy_cluster.py` now exists for pushing future changes (reads node addresses
+from gitignored `cluster_nodes.json`, never commits real IPs).
+
+Full design: `docs/superpowers/specs/2026-07-05-async-consensus-backend-design.md`.
+Full plan + task-by-task implementation record:
+`docs/superpowers/plans/2026-07-05-async-consensus-backend.md`.
+
+This resolves item 1 below (Merkle persistence) and substantially addresses item 6
+(automated tests) for the modules this phase touched — `server/merkle.py`,
+`server/proposals.py`, `client/merkle_verify.py`, and both apps' new routes now
+have real unit tests (40 total across server/client), though `validator.py`,
+`gen_keys.py`, and the original propose/health routes still have none.
+
+**New limitation surfaced by this phase's final review:** votes are signed over
+`{proposal_id, vote}` only — not the model content itself. A compromised server
+could collect valid approve signatures for one proposal, then emit a certificate
+claiming a different `model_hash`, and every signature would still verify; the
+Merkle proposal leaf records `model`/`version` but not `model_hash` either, so the
+audit log doesn't close this gap. This is a spec-level limitation (the
+implementation matches the design doc exactly), not a bug — worth an explicit
+caveat in the research writeup, and a candidate for a follow-on phase (sign over a
+content hash too, and/or add `model_hash` to the Merkle proposal leaf).
+
 ## What's left
 
-1. **Merkle tree has no persistence** (`server/merkle.py` + `server/app.py:17`) — it's
-   an in-memory Python list. Every restart of the server process (including the one
-   just done to ship this fix) silently wipes the entire audit trail and resets the
-   root to `null`. This undercuts the project's core "tamper-proof auditability"
-   claim: there's no on-disk log, no external anchor, and no way to detect that a
-   restart erased history. This is the main blocker for calling Phase 7 (Merkle
-   integrity) actually done — worth a decision on scope (append-only file? periodic
-   root checkpoint signed and stored off-node?) before treating it as finished.
+1. ~~Merkle tree has no persistence~~ — **done**, see above.
 2. **No process supervision** — all 5 Flask apps run as bare `python3 app.py`
    backgrounded over an SSH session. A node reboot or crash won't self-recover.
    Consider systemd units per `SENSITIVE_NOTES.md`'s existing restart commands.
 3. **Flask dev server in production** — every log shows the standard "WARNING: This
    is a development server" banner. Fine for research, but flag before any
-   longer-running or higher-load use.
+   longer-running or higher-load use. The new background Merkle-sync thread also
+   means request handlers and the sync thread now share `MerkleTree`/`ProposalStore`
+   state without locking — harmless under the single-threaded dev server today, but
+   worth a note if this ever moves to a threaded/production WSGI server.
 4. **`debug_sig.py`**, referenced in the original notes as the next diagnostic step,
    was never created and isn't needed anymore — root cause is confirmed directly
    (documented above). Safe to drop from the plan.
@@ -89,7 +122,10 @@ restarted, re-verified with a real proposal (see above).
    requirement for the research (currently the cluster relies on RSA signing rather
    than network-layer restriction for authenticity, which is fine, but the two are
    different guarantees).
-6. **No automated test suite.** All verification so far (including today's) is manual,
-   ad-hoc scripts run against the live cluster. Given this is a research project this
-   may be intentional, but there's no regression protection if `validator.py`
-   thresholds or the signing scheme change again.
+6. **Automated tests now exist for the newer modules** (see above) but not for
+   `validator.py`, `gen_keys.py`, or the original propose-path routes — still no
+   regression protection there if thresholds or the signing scheme change.
+7. **Certificate doesn't bind to model content** — see "New limitation" above.
+8. **UI dashboards** (server + validator, port 8000) — still at mockup stage, not
+   built. This phase's async voting backend is the dependency they needed; building
+   them is the natural next phase.
