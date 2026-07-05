@@ -151,12 +151,18 @@ test_proposal.py — fires a test proposal through the system
 - [x] Phase 2 — RSA key generation and distribution
 - [x] Phase 3 — Server node: Flask API + Merkle tree + deploy script
 - [x] Phase 4 — Client nodes: Flask API + full validation logic
-- [ ] Phase 5 — End-to-end test (blocked on signature verification bug)
-- [ ] Phase 6 — Rejection case testing
-- [ ] Phase 7 — Merkle tree integrity verification
+- [x] Phase 5 — End-to-end test (fixed 2026-07-05, see Resolved Issue below; verified live: 4/4 approvals, deploy.sh ran, `deployments.log` written)
+- [x] Phase 6 — Rejection case testing (verified live 2026-07-05: low-accuracy proposal correctly rejected 0/4 with per-validator reasons)
+- [ ] Phase 7 — Merkle tree integrity verification (root computation confirmed correct live, but see Known Limitation below — tree is not persisted)
 
-## Known Issue — Signature Verification Bug
+## Resolved Issue — Signature Verification Bug (fixed 2026-07-05)
 
-When a proposal is submitted via `POST /propose`, the server returns `{"error": "Invalid proposer signature"}`.
+`POST /propose` always returned `{"error": "Invalid proposer signature"}`, even for a correctly-signed proposal.
 
-**Suspected cause:** JSON serialization difference between what the client signs and what the server reconstructs after HTTP round-trip. Next step is to run `debug_sig.py` on both client and server to compare key fingerprints and confirm root cause.
+**Actual root cause:** `public_keys.json` (as distributed to every node via `pscp` from Windows) has a UTF-8 BOM. `_public_keys()` in both `server/app.py` and `client/app.py` opened it with the default encoding, so `json.load()` raised `JSONDecodeError: Unexpected UTF-8 BOM`. That call happens *inside* `verify()`'s `try/except Exception: return False`, so the parse failure was silently swallowed and every signature check returned `False` — regardless of whether the signature was actually valid. It was never a JSON re-serialization mismatch (verified directly: client-signed bytes and server-reconstructed bytes are byte-identical after the HTTP round trip).
+
+**Fix applied:** `_public_keys()` in both files now opens the file with `encoding="utf-8-sig"` (tolerates a BOM whether present or not). Also stripped the BOM from the repo's `public_keys.json` for cleanliness. Deployed to all 5 nodes and processes restarted; re-verified live with a full propose → validate → consensus → deploy round trip.
+
+## Known Limitation — Merkle Tree Is Not Persisted
+
+`MerkleTree` (`server/merkle.py`) keeps `self.leaves` only in the Flask process's memory (`server/app.py:17`). Restarting the server process — which happens on every deploy of a code fix, including the one above — silently wipes the entire audit history and resets the Merkle root. For a system whose stated research goal is "tamper-proof auditability," this is a gap: there is currently no on-disk log or external anchor of the tree, so a restart (accidental or malicious) erases the audit trail with no detection mechanism. Worth deciding whether Phase 7 should address this before calling Merkle integrity "verified."
