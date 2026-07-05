@@ -19,7 +19,7 @@ def _private_key():
 
 
 def _public_keys():
-    with open(os.path.join(KEY_DIR, "public_keys.json")) as f:
+    with open(os.path.join(KEY_DIR, "public_keys.json"), encoding="utf-8-sig") as f:
         return json.load(f)
 
 
