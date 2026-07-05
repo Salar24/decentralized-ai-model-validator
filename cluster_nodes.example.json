@@ -1,0 +1,7 @@
+{
+  "server":  {"ip": "SERVER_IP",  "user": "server",  "app_dir": "/home/server/app"},
+  "client1": {"ip": "CLIENT1_IP", "user": "client1", "app_dir": "/home/client1/app"},
+  "client2": {"ip": "CLIENT2_IP", "user": "client2", "app_dir": "/home/client2/app"},
+  "client3": {"ip": "CLIENT3_IP", "user": "client3", "app_dir": "/home/client3/app"},
+  "client4": {"ip": "CLIENT4_IP", "user": "client4", "app_dir": "/home/client4/app"}
+}

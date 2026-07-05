@@ -2,6 +2,7 @@
 servers.md
 public_keys.json
 SENSITIVE_NOTES.md
+cluster_nodes.json
 *.pem
 
 # Claude internal
