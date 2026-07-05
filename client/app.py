@@ -116,6 +116,26 @@ def cast_vote():
         return jsonify({"error": str(exc)}), 502
 
 
+@app.route("/precheck/<proposal_id>")
+def precheck(proposal_id):
+    """Read-only: run the automatic checks against a pending proposal and
+    return the findings, without signing or casting a vote. Lets a human
+    see what the auto-checks found before deciding."""
+    try:
+        proposal_resp = requests.get(
+            f"http://{SERVER_IP}:{SERVER_PORT}/proposal/{proposal_id}", timeout=30
+        )
+    except Exception as exc:
+        return jsonify({"error": f"Could not reach server: {exc}"}), 502
+
+    if proposal_resp.status_code != 200:
+        return jsonify({"error": "Proposal not found on server"}), 404
+
+    proposal = proposal_resp.json()["proposal"]
+    decision, reasons = validate_proposal(proposal, _public_keys())
+    return jsonify({"decision": decision, "reasons": reasons})
+
+
 @app.route("/merkle-sync", methods=["POST"])
 def merkle_sync():
     body   = request.get_json(force=True)

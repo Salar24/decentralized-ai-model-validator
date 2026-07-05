@@ -105,6 +105,62 @@ class TestClientApp(unittest.TestCase):
         self.assertNotEqual(sent_reasons, ["I did not actually check anything"])
         self.assertTrue(any("Accuracy" in r for r in sent_reasons))
 
+    def test_precheck_returns_findings_without_casting_a_vote(self):
+        proposal = {
+            "name": "resnet50",
+            "version": "1.0.0",
+            "model_hash": "sha256:" + "a" * 64,
+            "dataset_name": "ImageNet",
+            "dataset_hash": "sha256:" + "b" * 64,
+            "dataset_signature": "00",
+            "training_env": {
+                "python_version": "3.11.5",
+                "framework": "pytorch",
+                "framework_version": "2.1.0",
+                "packages_hash": "sha256:" + "c" * 64,
+            },
+            "metrics": {"accuracy": 0.05, "loss": 9.0},
+            "_proposer": "client1",
+        }
+
+        post_called = {"value": False}
+
+        def fake_get(url, timeout=None):
+            return FakeResponse({"proposal": proposal})
+
+        def fake_post(url, json=None, timeout=None):
+            post_called["value"] = True
+            return FakeResponse({"status": "pending"})
+
+        original_get = self.app_module.requests.get
+        original_post = self.app_module.requests.post
+        self.app_module.requests.get = fake_get
+        self.app_module.requests.post = fake_post
+        try:
+            resp = self.client.get("/precheck/p1")
+        finally:
+            self.app_module.requests.get = original_get
+            self.app_module.requests.post = original_post
+
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["decision"], "reject")
+        self.assertTrue(any("Accuracy" in r for r in body["reasons"]))
+        self.assertFalse(post_called["value"])
+
+    def test_precheck_returns_404_when_proposal_not_found(self):
+        def fake_get(url, timeout=None):
+            return FakeResponse({"error": "not found"}, status_code=404)
+
+        original_get = self.app_module.requests.get
+        self.app_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/precheck/does-not-exist")
+        finally:
+            self.app_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 404)
+
     def test_merkle_sync_accepts_valid_payload_and_signs(self):
         from merkle_verify import compute_root
 
