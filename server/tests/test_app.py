@@ -115,6 +115,18 @@ class TestServerApp(unittest.TestCase):
         resp = self.client.get("/proposal/does-not-exist")
         self.assertEqual(resp.status_code, 404)
 
+    def test_resolved_route_lists_only_resolved_proposals(self):
+        pending_id = self._propose().get_json()["proposal_id"]
+        resolved_id = self._propose().get_json()["proposal_id"]
+        self._cast_vote(resolved_id, "client1", "reject", ["bad"])
+        self._cast_vote(resolved_id, "client2", "reject", ["bad"])
+
+        resp = self.client.get("/resolved")
+        body = resp.get_json()
+        self.assertIn(resolved_id, body)
+        self.assertNotIn(pending_id, body)
+        self.assertEqual(body[resolved_id]["status"], "rejected")
+
     def test_cast_vote_rejects_bad_signature(self):
         proposal_id = self._propose().get_json()["proposal_id"]
         resp = self.client.post(

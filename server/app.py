@@ -107,6 +107,11 @@ def get_pending():
     return jsonify(store.pending())
 
 
+@app.route("/resolved")
+def get_resolved():
+    return jsonify(store.resolved())
+
+
 @app.route("/proposal/<proposal_id>")
 def get_proposal(proposal_id):
     record = store.get(proposal_id)

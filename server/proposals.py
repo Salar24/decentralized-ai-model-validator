@@ -33,6 +33,13 @@ class ProposalStore:
             if record["status"] == "pending"
         }
 
+    def resolved(self) -> dict:
+        return {
+            pid: record
+            for pid, record in self._proposals.items()
+            if record["status"] != "pending"
+        }
+
     def record_vote(
         self, proposal_id: str, node_id: str, vote: str, reasons: list, signature: str
     ) -> str:

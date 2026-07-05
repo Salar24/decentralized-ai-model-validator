@@ -70,6 +70,23 @@ class TestProposalStore(unittest.TestCase):
         self.assertEqual(record["status"], "pending")
         self.assertNotIn("p1", {k: v for k, v in self.store.pending().items() if v["status"] != "pending"})
 
+    def test_resolved_excludes_pending_proposals(self):
+        self.assertEqual(self.store.resolved(), {})
+
+    def test_resolved_includes_deployed_and_rejected_only(self):
+        self.store.add("p2", {"name": "other-model"})
+        self.store.record_vote("p1", "client1", "approve", ["ok"], "sig1")
+        self.store.record_vote("p1", "client2", "approve", ["ok"], "sig2")
+        self.store.record_vote("p1", "client3", "approve", ["ok"], "sig3")
+        self.store.record_vote("p2", "client1", "reject", ["bad hash"], "sig1")
+        self.store.record_vote("p2", "client2", "reject", ["bad hash"], "sig2")
+
+        resolved = self.store.resolved()
+        self.assertIn("p1", resolved)
+        self.assertIn("p2", resolved)
+        self.assertEqual(resolved["p1"]["status"], "deployed")
+        self.assertEqual(resolved["p2"]["status"], "rejected")
+
 
 class TestBuildCertificate(unittest.TestCase):
     def test_certificate_includes_only_approving_votes(self):
