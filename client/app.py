@@ -7,7 +7,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 from flask import Flask, jsonify, request
 
-from config import CLIENT_PORT, KEY_DIR, NODE_ID, SERVER_IP, SERVER_PORT
+from config import CLIENT_PORT, KEY_DIR, MERKLE_STATE_PATH, NODE_ID, SERVER_IP, SERVER_PORT
+from merkle_verify import MerkleVerifier
 from validator import validate_proposal
 
 app = Flask(__name__)
@@ -19,7 +20,7 @@ def _private_key():
 
 
 def _public_keys():
-    with open(os.path.join(KEY_DIR, "public_keys.json")) as f:
+    with open(os.path.join(KEY_DIR, "public_keys.json"), encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -38,36 +39,12 @@ def verify(node_id: str, data: bytes, sig_hex: str) -> bool:
         return False
 
 
+verifier = MerkleVerifier(MERKLE_STATE_PATH, sign_fn=sign)
+
+
 @app.route("/health")
 def health():
     return jsonify({"node": NODE_ID, "status": "ok"})
-
-
-@app.route("/validate", methods=["POST"])
-def validate():
-    body       = request.get_json(force=True)
-    proposal   = body.get("proposal")
-    server_sig = body.get("server_signature")
-
-    if not proposal or not server_sig:
-        return jsonify({"error": "Missing proposal or server_signature"}), 400
-
-    proposal_bytes = json.dumps(proposal, sort_keys=True).encode()
-    if not verify("server", proposal_bytes, server_sig):
-        return jsonify({"error": "Invalid server signature"}), 403
-
-    vote, reasons = validate_proposal(proposal, _public_keys())
-
-    proposal_id = proposal.get("_id", "")
-    vote_data   = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
-    signature   = sign(vote_data)
-
-    return jsonify({
-        "node":      NODE_ID,
-        "vote":      vote,
-        "reasons":   reasons,
-        "signature": signature,
-    })
 
 
 @app.route("/propose", methods=["POST"])
@@ -91,6 +68,70 @@ def propose():
         return jsonify(resp.json()), resp.status_code
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/cast-vote", methods=["POST"])
+def cast_vote():
+    """Human clicks Approve/Reject in the dashboard, which calls this.
+    Deliberately ignores any `reasons` the caller supplies — the dashboard
+    is just a UI, not a trust boundary for what gets recorded as the
+    automatic check's findings, so this re-derives them fresh."""
+    body        = request.get_json(force=True)
+    proposal_id = body.get("proposal_id")
+    vote        = body.get("vote")
+
+    if not proposal_id or vote not in ("approve", "reject"):
+        return jsonify({"error": "Missing proposal_id or invalid vote"}), 400
+
+    try:
+        proposal_resp = requests.get(
+            f"http://{SERVER_IP}:{SERVER_PORT}/proposal/{proposal_id}", timeout=30
+        )
+    except Exception as exc:
+        return jsonify({"error": f"Could not reach server: {exc}"}), 502
+
+    if proposal_resp.status_code != 200:
+        return jsonify({"error": "Proposal not found on server"}), 404
+
+    proposal = proposal_resp.json()["proposal"]
+    _, reasons = validate_proposal(proposal, _public_keys())
+
+    vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
+    signature = sign(vote_data)
+
+    try:
+        server_resp = requests.post(
+            f"http://{SERVER_IP}:{SERVER_PORT}/cast-vote",
+            json={
+                "node_id":     NODE_ID,
+                "proposal_id": proposal_id,
+                "vote":        vote,
+                "reasons":     reasons,
+                "signature":   signature,
+            },
+            timeout=30,
+        )
+        return jsonify(server_resp.json()), server_resp.status_code
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/merkle-sync", methods=["POST"])
+def merkle_sync():
+    body   = request.get_json(force=True)
+    leaves = body.get("leaves")
+    root   = body.get("root")
+
+    if leaves is None or root is None:
+        return jsonify({"error": "Missing leaves or root"}), 400
+
+    result = verifier.process_sync(leaves, root)
+    return jsonify(result)
+
+
+@app.route("/integrity-status")
+def integrity_status():
+    return jsonify(verifier.status())
 
 
 if __name__ == "__main__":
