@@ -101,18 +101,61 @@ implementation matches the design doc exactly), not a bug — worth an explicit
 caveat in the research writeup, and a candidate for a follow-on phase (sign over a
 content hash too, and/or add `model_hash` to the Merkle proposal leaf).
 
+## Update 2026-07-05 (later still) — dashboard UI phase
+
+Shipped and live-verified against the real 5-node cluster: both dashboards from the
+mockup phase are now real, working apps, not mockups. `server/dashboard.py` (port
+8000, coordinator node) and `client/dashboard.py` (port 8000, each of the 4
+validator nodes) are new, separate Flask apps that proxy server-side to the
+existing APIs (port 5000/5001) — the browser never talks to those ports directly.
+Two small read-only backend additions landed first: `GET /resolved` on the server
+(resolved-proposal history, mirrors the existing `GET /pending`) and
+`GET /precheck/<id>` on each client (runs `validator.py`'s checks and returns
+findings without casting a vote, so a human can see the auto-check's opinion
+before deciding).
+
+Live end-to-end verification (via SSH, since port 8000 isn't currently open to the
+public internet — see item 9 below): submitted a real proposal through client1's
+dashboard, confirmed it appeared in client2's pending queue with correct precheck
+findings (`"decision":"approve"`), cast approve votes from client1/client2/client3
+through their dashboards, confirmed resolution to `"deployed"` with a valid
+certificate bundle on the 3rd vote, confirmed the server dashboard's resolved
+history renders the same certificate, and confirmed the integrity panel — after
+waiting for one 60s Merkle-sync tick — showed all 4 validators' `last_signed_root`
+matching the cluster root with no alerts.
+
+One design gap found and fixed during this phase's review (not deferred): the
+initial `server/dashboard.py` implementation fetched all 4 validators'
+`/integrity-status` sequentially with a 10s timeout each and ran the Flask dev
+server unthreaded — under a partial outage this could block the whole dashboard
+for up to ~40-50s. Fixed to fetch validators concurrently (`ThreadPoolExecutor`)
+and run with `threaded=True`, verified with a timing-based regression test.
+
+Full design: `docs/superpowers/specs/2026-07-05-dashboard-ui-design.md`.
+Full plan + task-by-task implementation record:
+`docs/superpowers/plans/2026-07-05-dashboard-ui.md`.
+
+This resolves item 8 below (UI dashboards). No login/auth was added to either
+dashboard by design — reaching a node's port 8000 is the trust boundary, same
+model as SSH access today (see the design spec's non-goals).
+
 ## What's left
 
 1. ~~Merkle tree has no persistence~~ — **done**, see above.
-2. **No process supervision** — all 5 Flask apps run as bare `python3 app.py`
-   backgrounded over an SSH session. A node reboot or crash won't self-recover.
-   Consider systemd units per `SENSITIVE_NOTES.md`'s existing restart commands.
+2. **No process supervision** — all 5 Flask API processes *and* both dashboard
+   processes now run as bare `python3 app.py` / `python3 dashboard.py` backgrounded
+   over an SSH session (via `deploy_cluster.py`). A node reboot or crash won't
+   self-recover. Consider systemd units per `SENSITIVE_NOTES.md`'s existing restart
+   commands.
 3. **Flask dev server in production** — every log shows the standard "WARNING: This
-   is a development server" banner. Fine for research, but flag before any
-   longer-running or higher-load use. The new background Merkle-sync thread also
-   means request handlers and the sync thread now share `MerkleTree`/`ProposalStore`
-   state without locking — harmless under the single-threaded dev server today, but
-   worth a note if this ever moves to a threaded/production WSGI server.
+   is a development server" banner, for both the API and dashboard processes. Fine
+   for research, but flag before any longer-running or higher-load use. The
+   background Merkle-sync thread means request handlers and the sync thread share
+   `MerkleTree`/`ProposalStore` state without locking — harmless under the
+   single-threaded dev server today, but worth a note if this ever moves to a
+   threaded/production WSGI server. (The dashboard apps *are* run with
+   `threaded=True` — see the dashboard UI phase note above — but the underlying API
+   processes on port 5000/5001 are not.)
 4. **`debug_sig.py`**, referenced in the original notes as the next diagnostic step,
    was never created and isn't needed anymore — root cause is confirmed directly
    (documented above). Safe to drop from the plan.
@@ -126,6 +169,16 @@ content hash too, and/or add `model_hash` to the Merkle proposal leaf).
    `validator.py`, `gen_keys.py`, or the original propose-path routes — still no
    regression protection there if thresholds or the signing scheme change.
 7. **Certificate doesn't bind to model content** — see "New limitation" above.
-8. **UI dashboards** (server + validator, port 8000) — still at mockup stage, not
-   built. This phase's async voting backend is the dependency they needed; building
-   them is the natural next phase.
+8. ~~UI dashboards (server + validator, port 8000) — still at mockup stage, not
+   built~~ — **done**, see the dashboard UI phase update above.
+9. **Port 8000 is not currently reachable from outside the cluster** — this
+   audit's live verification had to run every dashboard check over SSH
+   (`curl 127.0.0.1:8000/...` from inside each node), because direct external
+   `curl http://<node-ip>:8000/` from an outside machine timed out on every node.
+   Something in the current network path (cloud firewall, `ufw`, or similar) is
+   blocking inbound 8000, separate from the documented-but-unverified 5000/5001
+   rules in item 5. Until this is opened (ideally scoped to whatever IPs/VPN a real
+   human operator would view the dashboards from, not the open internet), the
+   dashboards only work via an SSH tunnel or from a shell already on the node —
+   worth resolving before treating this phase as usable end-to-end by a human
+   outside the cluster.
