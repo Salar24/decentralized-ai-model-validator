@@ -62,7 +62,10 @@ def run_deploy(proposal: dict) -> str:
             text=True,
             timeout=30,
         )
-        return result.stdout.strip() or result.stderr.strip() or "deploy.sh ran with no output"
+        output = result.stdout.strip() or result.stderr.strip() or "deploy.sh ran with no output"
+        if result.returncode != 0:
+            return f"deploy.sh FAILED (exit {result.returncode}): {output}"
+        return output
     except Exception as e:
         return f"deploy error: {e}"
 

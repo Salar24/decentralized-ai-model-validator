@@ -140,6 +140,24 @@ class TestServerApp(unittest.TestCase):
         self.assertIsNotNone(body["certificate"])
         self.assertIn("deploy.sh not found", body["deploy_output"])
 
+    def test_cast_vote_deploy_failure_is_clearly_flagged(self):
+        import stat
+        failing_script = os.path.join(self.tmp_dir.name, "failing_deploy.sh")
+        with open(failing_script, "w") as f:
+            f.write("#!/bin/bash\necho 'Deploying model...'\nexit 1\n")
+        os.chmod(failing_script, os.stat(failing_script).st_mode | stat.S_IEXEC)
+        self.app_module.DEPLOY_SCRIPT = failing_script
+
+        proposal_id = self._propose().get_json()["proposal_id"]
+        self._cast_vote(proposal_id, "client1", "approve")
+        self._cast_vote(proposal_id, "client2", "approve")
+        resp = self._cast_vote(proposal_id, "client3", "approve")
+
+        body = resp.get_json()
+        self.assertEqual(body["status"], "deployed")
+        self.assertIn("FAILED", body["deploy_output"])
+        self.assertIn("Deploying model...", body["deploy_output"])
+
     def test_cast_vote_resolves_rejected_without_certificate(self):
         proposal_id = self._propose().get_json()["proposal_id"]
         self._cast_vote(proposal_id, "client1", "reject", ["accuracy too low"])
