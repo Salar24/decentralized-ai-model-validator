@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
 
@@ -10,11 +11,16 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 from flask import Flask, jsonify, request
 
-from config import CLIENTS, KEY_DIR, NODE_ID, SERVER_PORT, THRESHOLD
+from config import (
+    CLIENTS, KEY_DIR, MERKLE_LOG_PATH, MERKLE_SYNC_INTERVAL_S,
+    NODE_ID, SERVER_PORT, THRESHOLD,
+)
 from merkle import MerkleTree
+from proposals import ProposalStore
 
 app    = Flask(__name__)
-merkle = MerkleTree()
+merkle = MerkleTree(log_path=MERKLE_LOG_PATH)
+store  = ProposalStore(total_validators=len(CLIENTS), threshold=THRESHOLD)
 
 DEPLOY_SCRIPT = os.path.expanduser("~/app/deploy.sh")
 
@@ -25,7 +31,7 @@ def _private_key():
 
 
 def _public_keys():
-    with open(os.path.join(KEY_DIR, "public_keys.json")) as f:
+    with open(os.path.join(KEY_DIR, "public_keys.json"), encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -85,60 +91,76 @@ def propose():
     proposal["_proposer"]  = proposer_id
     proposal["_timestamp"] = time.time()
 
+    store.add(proposal_id, proposal)
+
     merkle.add({"type": "proposal", "id": proposal_id, "proposer": proposer_id,
                 "model": proposal.get("name"), "version": proposal.get("version")})
 
-    server_sig   = sign(json.dumps(proposal, sort_keys=True).encode())
-    votes        = {}
-    vote_details = {}
+    return jsonify({"proposal_id": proposal_id, "status": "pending"})
 
-    for client_id, info in CLIENTS.items():
-        try:
-            resp = requests.post(
-                f"http://{info['ip']}:{info['port']}/validate",
-                json={"proposal": proposal, "server_signature": server_sig},
-                timeout=30,
-            )
-            data     = resp.json()
-            vote     = data.get("vote")
-            vote_sig = data.get("signature")
-            reasons  = data.get("reasons", [])
 
-            vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
-            if verify(client_id, vote_data, vote_sig):
-                votes[client_id]        = vote
-                vote_details[client_id] = {"vote": vote, "reasons": reasons}
-            else:
-                votes[client_id]        = "invalid_signature"
-                vote_details[client_id] = {"vote": "invalid_signature", "reasons": []}
-        except Exception as exc:
-            votes[client_id]        = f"error"
-            vote_details[client_id] = {"vote": "error", "reasons": [str(exc)]}
+@app.route("/pending")
+def get_pending():
+    return jsonify(store.pending())
 
-    approvals    = sum(1 for v in votes.values() if v == "approve")
-    decision     = "deploy" if approvals >= THRESHOLD else "reject"
-    deploy_output = ""
 
-    if decision == "deploy":
-        deploy_output = run_deploy(proposal)
+@app.route("/proposal/<proposal_id>")
+def get_proposal(proposal_id):
+    record = store.get(proposal_id)
+    if record is None:
+        return jsonify({"error": "not found"}), 404
+    return jsonify(record)
 
-    merkle.add({
-        "type":        "decision",
-        "proposal_id": proposal_id,
-        "decision":    decision,
-        "approvals":   approvals,
-        "votes":       votes,
-    })
+
+@app.route("/cast-vote", methods=["POST"])
+def cast_vote():
+    body        = request.get_json(force=True)
+    node_id     = body.get("node_id")
+    proposal_id = body.get("proposal_id")
+    vote        = body.get("vote")
+    reasons     = body.get("reasons", [])
+    signature   = body.get("signature")
+
+    if not all([node_id, proposal_id, vote, signature]):
+        return jsonify({"error": "Missing node_id, proposal_id, vote, or signature"}), 400
+
+    vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
+    if not verify(node_id, vote_data, signature):
+        return jsonify({"error": "Invalid vote signature"}), 403
+
+    result = store.record_vote(proposal_id, node_id, vote, reasons, signature)
+
+    if result == "unknown_proposal":
+        return jsonify({"error": "Unknown proposal_id"}), 404
+    if result in ("not_pending", "already_voted"):
+        return jsonify({"error": result}), 409
+
+    record        = store.get(proposal_id)
+    deploy_output = None
+
+    if record["status"] == "deployed":
+        deploy_output = run_deploy(record["proposal"])
+        merkle.add({
+            "type":        "decision",
+            "proposal_id": proposal_id,
+            "decision":    "deployed",
+            "votes":       record["votes"],
+            "certificate": record["certificate"],
+        })
+    elif record["status"] == "rejected":
+        merkle.add({
+            "type":        "decision",
+            "proposal_id": proposal_id,
+            "decision":    "rejected",
+            "votes":       record["votes"],
+        })
 
     return jsonify({
         "proposal_id":   proposal_id,
-        "decision":      decision,
-        "approvals":     approvals,
-        "total":         len(CLIENTS),
-        "threshold":     THRESHOLD,
-        "vote_details":  vote_details,
+        "status":        record["status"],
+        "votes":         record["votes"],
+        "certificate":   record["certificate"],
         "deploy_output": deploy_output,
-        "merkle_root":   merkle.root(),
     })
 
 
@@ -147,5 +169,29 @@ def get_merkle():
     return jsonify({"root": merkle.root(), "entries": merkle.get_all()})
 
 
+def send_merkle_sync_tick():
+    """One round of pushing the full current leaf set + root to every
+    validator. Sending full state (not a delta) means a validator that
+    missed one tick is fully caught up by the next — no retry logic
+    needed. Separated from the sleep loop so it's independently testable."""
+    payload = {"leaves": merkle.get_all(), "root": merkle.root()}
+    for client_id, info in CLIENTS.items():
+        try:
+            requests.post(
+                f"http://{info['ip']}:{info['port']}/merkle-sync",
+                json=payload,
+                timeout=30,
+            )
+        except Exception:
+            pass
+
+
+def _merkle_sync_loop():
+    while True:
+        time.sleep(MERKLE_SYNC_INTERVAL_S)
+        send_merkle_sync_tick()
+
+
 if __name__ == "__main__":
+    threading.Thread(target=_merkle_sync_loop, daemon=True).start()
     app.run(host="0.0.0.0", port=SERVER_PORT)

@@ -1,0 +1,181 @@
+import importlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from tests.keys_fixture import generate_keypair
+
+
+def sign_with(private_key, data: bytes) -> str:
+    return private_key.sign(data, padding.PKCS1v15(), hashes.SHA256()).hex()
+
+
+class TestServerApp(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        keys_dir = os.path.join(self.tmp_dir.name, "keys")
+        os.makedirs(keys_dir)
+
+        self.server_priv, server_priv_pem, server_pub_pem = generate_keypair()
+        self.client_priv = {}
+        public_keys = {"server": server_pub_pem}
+        for node_id in ["client1", "client2", "client3", "client4"]:
+            priv, _, pub_pem = generate_keypair()
+            self.client_priv[node_id] = priv
+            public_keys[node_id] = pub_pem
+
+        with open(os.path.join(keys_dir, "private.pem"), "wb") as f:
+            f.write(server_priv_pem)
+        with open(os.path.join(keys_dir, "public_keys.json"), "w") as f:
+            json.dump(public_keys, f)
+
+        import config
+        config.KEY_DIR = keys_dir
+
+        import app as app_module
+        app_module.KEY_DIR = keys_dir
+        app_module.merkle = app_module.MerkleTree(
+            log_path=os.path.join(self.tmp_dir.name, "merkle_log.jsonl")
+        )
+        app_module.store = app_module.ProposalStore(
+            total_validators=len(app_module.CLIENTS), threshold=app_module.THRESHOLD
+        )
+        self.app_module = app_module
+        self.client = app_module.app.test_client()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _propose(self, proposer_id="client1", accuracy=0.9):
+        proposal = {
+            "name": "resnet50",
+            "version": "1.0.0",
+            "model_hash": "sha256:" + "a" * 64,
+            "dataset_name": "ImageNet",
+            "dataset_hash": "sha256:" + "b" * 64,
+            "dataset_signature": "00",
+            "training_env": {
+                "python_version": "3.11.5",
+                "framework": "pytorch",
+                "framework_version": "2.1.0",
+                "packages_hash": "sha256:" + "c" * 64,
+            },
+            "metrics": {"accuracy": accuracy, "loss": 0.1},
+        }
+        proposal_bytes = json.dumps(proposal, sort_keys=True).encode()
+        signature = sign_with(self.client_priv[proposer_id], proposal_bytes)
+        resp = self.client.post(
+            "/propose",
+            json={"proposer_id": proposer_id, "proposal": proposal, "signature": signature},
+        )
+        return resp
+
+    def _cast_vote(self, proposal_id, node_id, vote, reasons=None):
+        vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
+        signature = sign_with(self.client_priv[node_id], vote_data)
+        return self.client.post(
+            "/cast-vote",
+            json={
+                "node_id": node_id,
+                "proposal_id": proposal_id,
+                "vote": vote,
+                "reasons": reasons or [],
+                "signature": signature,
+            },
+        )
+
+    def test_propose_returns_pending_immediately(self):
+        resp = self._propose()
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["status"], "pending")
+        self.assertIn("proposal_id", body)
+
+    def test_propose_rejects_bad_signature(self):
+        proposal = {"name": "x"}
+        resp = self.client.post(
+            "/propose",
+            json={"proposer_id": "client1", "proposal": proposal, "signature": "00" * 32},
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_pending_lists_new_proposal(self):
+        proposal_id = self._propose().get_json()["proposal_id"]
+        resp = self.client.get("/pending")
+        self.assertIn(proposal_id, resp.get_json())
+
+    def test_proposal_lookup_returns_404_for_unknown(self):
+        resp = self.client.get("/proposal/does-not-exist")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_cast_vote_rejects_bad_signature(self):
+        proposal_id = self._propose().get_json()["proposal_id"]
+        resp = self.client.post(
+            "/cast-vote",
+            json={
+                "node_id": "client2",
+                "proposal_id": proposal_id,
+                "vote": "approve",
+                "reasons": [],
+                "signature": "00" * 32,
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_cast_vote_resolves_deployed_at_threshold_and_runs_deploy(self):
+        self.app_module.DEPLOY_SCRIPT = "/nonexistent/deploy.sh"
+        proposal_id = self._propose().get_json()["proposal_id"]
+        self._cast_vote(proposal_id, "client1", "approve")
+        self._cast_vote(proposal_id, "client2", "approve")
+        resp = self._cast_vote(proposal_id, "client3", "approve")
+        body = resp.get_json()
+        self.assertEqual(body["status"], "deployed")
+        self.assertIsNotNone(body["certificate"])
+        self.assertIn("deploy.sh not found", body["deploy_output"])
+
+    def test_cast_vote_resolves_rejected_without_certificate(self):
+        proposal_id = self._propose().get_json()["proposal_id"]
+        self._cast_vote(proposal_id, "client1", "reject", ["accuracy too low"])
+        resp = self._cast_vote(proposal_id, "client2", "reject", ["accuracy too low"])
+        body = resp.get_json()
+        self.assertEqual(body["status"], "rejected")
+        self.assertIsNone(body["certificate"])
+
+    def test_cast_vote_duplicate_from_same_node_returns_409(self):
+        proposal_id = self._propose().get_json()["proposal_id"]
+        self._cast_vote(proposal_id, "client1", "approve")
+        resp = self._cast_vote(proposal_id, "client1", "reject")
+        self.assertEqual(resp.status_code, 409)
+
+    def test_send_merkle_sync_tick_posts_to_every_client(self):
+        calls = []
+
+        def fake_post(url, json=None, timeout=None):
+            calls.append((url, json))
+            class FakeResp:
+                status_code = 200
+            return FakeResp()
+
+        original_post = self.app_module.requests.post
+        self.app_module.requests.post = fake_post
+        try:
+            self.app_module.merkle.add({"type": "proposal", "id": "1"})
+            self.app_module.send_merkle_sync_tick()
+        finally:
+            self.app_module.requests.post = original_post
+
+        self.assertEqual(len(calls), len(self.app_module.CLIENTS))
+        for url, payload in calls:
+            self.assertTrue(url.endswith("/merkle-sync"))
+            self.assertEqual(payload["root"], self.app_module.merkle.root())
+
+
+if __name__ == "__main__":
+    unittest.main()

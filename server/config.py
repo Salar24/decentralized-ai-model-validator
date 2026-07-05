@@ -8,3 +8,5 @@ THRESHOLD   = 3
 SERVER_PORT = 5000
 NODE_ID     = "server"
 KEY_DIR     = "/home/server/app/keys"
+MERKLE_LOG_PATH        = "/home/server/app/merkle_log.jsonl"
+MERKLE_SYNC_INTERVAL_S = 60
