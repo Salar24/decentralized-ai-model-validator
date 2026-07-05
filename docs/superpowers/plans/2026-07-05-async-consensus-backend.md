@@ -1443,14 +1443,49 @@ git commit -m "feat: add client cast-vote/merkle-sync/integrity-status routes, r
 
 **Files:**
 - Create: `deploy_cluster.py` (repo root)
+- Create: `cluster_nodes.example.json` (repo root, committed — placeholder template)
+- Modify: `.gitignore` (add `cluster_nodes.json`, the real-data file, alongside the
+  existing `SENSITIVE_NOTES.md`/`public_keys.json`/`*.pem` entries)
 
 **Interfaces:**
-- Consumes: `SENSITIVE_NOTES.md`'s node IPs/credentials (read by the operator, not hardcoded into git — see Step 3, credentials are passed via environment variable, not committed).
-- Produces: a CLI runnable as `python deploy_cluster.py`, reusable for this and every future change.
+- Consumes: a gitignored `cluster_nodes.json` at the repo root (real IPs/users/app
+  dirs — same sensitivity class as `SENSITIVE_NOTES.md`, never committed) and the
+  `CLUSTER_PASSWORD` environment variable (never hardcoded).
+- Produces: a CLI runnable as `python deploy_cluster.py`, reusable for this and
+  every future change.
+
+Real node IPs must never land in a committed file — `SENSITIVE_NOTES.md` is
+gitignored specifically to keep them out of git, and `server/config.py` /
+`client/config.py` only ever hold placeholders in the repo, with real values filled
+in per-node at deploy time. `deploy_cluster.py` follows the same rule: it reads
+addresses from gitignored `cluster_nodes.json` rather than hardcoding them. The
+committed `cluster_nodes.example.json` documents the shape with placeholders, the
+same way `server/config.py` uses `CLIENT1_IP` placeholders today.
 
 There's no meaningful "failing test" for a deploy script whose job is talking to real remote servers — the verification for this task is a real, live dry run against the actual 5-node cluster, which doubles as Task 7's first step.
 
-- [ ] **Step 1: Write the script**
+- [ ] **Step 1: Write the example config and update .gitignore**
+
+Create `cluster_nodes.example.json`:
+
+```json
+{
+  "server":  {"ip": "SERVER_IP",  "user": "server",  "app_dir": "/home/server/app"},
+  "client1": {"ip": "CLIENT1_IP", "user": "client1", "app_dir": "/home/client1/app"},
+  "client2": {"ip": "CLIENT2_IP", "user": "client2", "app_dir": "/home/client2/app"},
+  "client3": {"ip": "CLIENT3_IP", "user": "client3", "app_dir": "/home/client3/app"},
+  "client4": {"ip": "CLIENT4_IP", "user": "client4", "app_dir": "/home/client4/app"}
+}
+```
+
+Add `cluster_nodes.json` to `.gitignore`, in the same "Sensitive — credentials and
+keys" section as the existing `SENSITIVE_NOTES.md`/`public_keys.json` entries.
+
+The real `cluster_nodes.json` (filled in with actual IPs from `SENSITIVE_NOTES.md`)
+is created separately by whoever has access to that file — not part of this task's
+commit, since it must never be checked into git.
+
+- [ ] **Step 2: Write the script**
 
 Create `deploy_cluster.py`:
 
@@ -1462,10 +1497,12 @@ Usage:
 
 Uploads the current server/ and client/ code plus public_keys.json to all
 5 nodes and restarts each Flask process. Reads the password from the
-CLUSTER_PASSWORD environment variable rather than hardcoding it, so this
-file is safe to commit even though the cluster itself is credentialed via
-SENSITIVE_NOTES.md (gitignored).
+CLUSTER_PASSWORD environment variable, and node addresses from a gitignored
+cluster_nodes.json (see cluster_nodes.example.json for the shape) — neither
+is ever hardcoded here, so this script is safe to commit even though the
+cluster itself is credentialed via SENSITIVE_NOTES.md (also gitignored).
 """
+import json
 import os
 import sys
 import time
@@ -1478,33 +1515,42 @@ if not PW:
     sys.exit(1)
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+NODES_CONFIG_PATH = os.path.join(REPO_ROOT, "cluster_nodes.json")
 
-NODES = [
-    {
-        "name": "server", "ip": "178.156.142.173", "user": "server",
-        "app_dir": "/home/server/app",
-        "files": {
-            "server/app.py": "app.py",
-            "server/config.py": "config.py",
-            "server/merkle.py": "merkle.py",
-            "server/proposals.py": "proposals.py",
-            "server/deploy.sh": "deploy.sh",
-        },
-        "port": 5000,
-    },
-]
-for n, ip in [("client1", "178.156.199.222"), ("client2", "178.156.192.128"),
-              ("client3", "178.156.194.188"), ("client4", "5.161.214.117")]:
+if not os.path.exists(NODES_CONFIG_PATH):
+    print(
+        f"Missing {NODES_CONFIG_PATH}. Copy cluster_nodes.example.json to "
+        "cluster_nodes.json and fill in real IPs (see SENSITIVE_NOTES.md)."
+    )
+    sys.exit(1)
+
+with open(NODES_CONFIG_PATH) as f:
+    NODE_ADDRESSES = json.load(f)
+
+SERVER_FILES = {
+    "server/app.py": "app.py",
+    "server/config.py": "config.py",
+    "server/merkle.py": "merkle.py",
+    "server/proposals.py": "proposals.py",
+    "server/deploy.sh": "deploy.sh",
+}
+CLIENT_FILES = {
+    "client/app.py": "app.py",
+    "client/config.py": "config.py",
+    "client/merkle_verify.py": "merkle_verify.py",
+    "client/validator.py": "validator.py",
+}
+
+NODES = []
+for name, address in NODE_ADDRESSES.items():
+    is_server = name == "server"
     NODES.append({
-        "name": n, "ip": ip, "user": n,
-        "app_dir": f"/home/{n}/app",
-        "files": {
-            "client/app.py": "app.py",
-            "client/config.py": "config.py",
-            "client/merkle_verify.py": "merkle_verify.py",
-            "client/validator.py": "validator.py",
-        },
-        "port": 5001,
+        "name": name,
+        "ip": address["ip"],
+        "user": address["user"],
+        "app_dir": address["app_dir"],
+        "files": SERVER_FILES if is_server else CLIENT_FILES,
+        "port": 5000 if is_server else 5001,
     })
 
 
@@ -1555,12 +1601,15 @@ if __name__ == "__main__":
     print("done")
 ```
 
-- [ ] **Step 2: Commit**
+- [ ] **Step 3: Commit**
 
 ```bash
-git add deploy_cluster.py
+git add deploy_cluster.py cluster_nodes.example.json .gitignore
 git commit -m "feat: add reusable paramiko-based cluster deploy script"
 ```
+
+Do not add `cluster_nodes.json` itself — it must stay untracked, matching
+`SENSITIVE_NOTES.md`.
 
 ---
 
