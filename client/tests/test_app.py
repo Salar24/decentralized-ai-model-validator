@@ -131,6 +131,13 @@ class TestClientApp(unittest.TestCase):
         self.assertFalse(body["accepted"])
         self.assertIn("root mismatch", body["alert"])
 
+    def test_merkle_sync_accepts_empty_log_as_noop(self):
+        resp = self.client.post("/merkle-sync", json={"leaves": [], "root": None})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertTrue(body["accepted"])
+        self.assertIsNone(body["alert"])
+
     def test_integrity_status_reflects_last_sync(self):
         from merkle_verify import compute_root
 

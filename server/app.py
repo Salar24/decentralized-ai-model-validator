@@ -127,6 +127,9 @@ def cast_vote():
     if not all([node_id, proposal_id, vote, signature]):
         return jsonify({"error": "Missing node_id, proposal_id, vote, or signature"}), 400
 
+    if vote not in ("approve", "reject"):
+        return jsonify({"error": "vote must be 'approve' or 'reject'"}), 400
+
     vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
     if not verify(node_id, vote_data, signature):
         return jsonify({"error": "Invalid vote signature"}), 403

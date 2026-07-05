@@ -122,6 +122,11 @@ def merkle_sync():
     leaves = body.get("leaves")
     root   = body.get("root")
 
+    if leaves == [] and root is None:
+        # Legitimate "nothing to sync yet" state (server's Merkle log is
+        # empty, so compute_root([]) is None) — not a malformed request.
+        return jsonify({"accepted": True, "signature": None, "alert": None})
+
     if leaves is None or root is None:
         return jsonify({"error": "Missing leaves or root"}), 400
 

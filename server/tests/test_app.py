@@ -172,6 +172,11 @@ class TestServerApp(unittest.TestCase):
         resp = self._cast_vote(proposal_id, "client1", "reject")
         self.assertEqual(resp.status_code, 409)
 
+    def test_cast_vote_rejects_invalid_vote_value(self):
+        proposal_id = self._propose().get_json()["proposal_id"]
+        resp = self._cast_vote(proposal_id, "client1", "maybe")
+        self.assertEqual(resp.status_code, 400)
+
     def test_send_merkle_sync_tick_posts_to_every_client(self):
         calls = []
 
