@@ -62,6 +62,22 @@ for name, address in NODE_ADDRESSES.items():
     })
 
 
+def _patched_config_content(local_path: str, node_name: str) -> str:
+    """server/config.py and client/config.py are committed with placeholder
+    IPs (CLIENT1_IP, SERVER_IP, ...) — the real IPs are never in git, only
+    filled in per-node. Substitute the real values from cluster_nodes.json
+    before uploading, so config.py isn't silently reset to placeholders."""
+    with open(local_path, encoding="utf-8") as f:
+        content = f.read()
+    if node_name == "server":
+        for client_name in ("client1", "client2", "client3", "client4"):
+            placeholder = f'"{client_name.upper()}_IP"'
+            content = content.replace(placeholder, f'"{NODE_ADDRESSES[client_name]["ip"]}"')
+    else:
+        content = content.replace('"SERVER_IP"', f'"{NODE_ADDRESSES["server"]["ip"]}"')
+    return content
+
+
 def deploy_node(node: dict) -> None:
     print(f"--- {node['name']} ---")
     client = paramiko.SSHClient()
@@ -71,7 +87,12 @@ def deploy_node(node: dict) -> None:
     sftp = client.open_sftp()
     for local_rel, remote_name in node["files"].items():
         local_path = os.path.join(REPO_ROOT, local_rel.replace("/", os.sep))
-        sftp.put(local_path, f"{node['app_dir']}/{remote_name}")
+        if remote_name == "config.py":
+            content = _patched_config_content(local_path, node["name"])
+            with sftp.open(f"{node['app_dir']}/{remote_name}", "w") as remote_f:
+                remote_f.write(content)
+        else:
+            sftp.put(local_path, f"{node['app_dir']}/{remote_name}")
         print(f"  uploaded {remote_name}")
     sftp.put(os.path.join(REPO_ROOT, "public_keys.json"), f"{node['app_dir']}/keys/public_keys.json")
     sftp.close()
