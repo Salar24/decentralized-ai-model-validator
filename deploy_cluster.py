@@ -41,12 +41,20 @@ SERVER_FILES = {
     "server/merkle.py": "merkle.py",
     "server/proposals.py": "proposals.py",
     "server/deploy.sh": "deploy.sh",
+    "server/dashboard.py": "dashboard.py",
+    "server/templates/dashboard.html": "templates/dashboard.html",
+    "server/static/dashboard.css": "static/dashboard.css",
+    "server/static/dashboard.js": "static/dashboard.js",
 }
 CLIENT_FILES = {
     "client/app.py": "app.py",
     "client/config.py": "config.py",
     "client/merkle_verify.py": "merkle_verify.py",
     "client/validator.py": "validator.py",
+    "client/dashboard.py": "dashboard.py",
+    "client/templates/dashboard.html": "templates/dashboard.html",
+    "client/static/dashboard.css": "static/dashboard.css",
+    "client/static/dashboard.js": "static/dashboard.js",
 }
 
 NODES = []
@@ -59,6 +67,7 @@ for name, address in NODE_ADDRESSES.items():
         "app_dir": address["app_dir"],
         "files": SERVER_FILES if is_server else CLIENT_FILES,
         "port": 5000 if is_server else 5001,
+        "dashboard_port": 8000,
     })
 
 
@@ -85,6 +94,15 @@ def deploy_node(node: dict) -> None:
     client.connect(node["ip"], username=node["user"], password=PW, timeout=15)
 
     sftp = client.open_sftp()
+    def mkdir_p(remote_path):
+        try:
+            sftp.mkdir(remote_path)
+        except IOError:
+            pass  # already exists
+
+    mkdir_p(f"{node['app_dir']}/templates")
+    mkdir_p(f"{node['app_dir']}/static")
+
     for local_rel, remote_name in node["files"].items():
         local_path = os.path.join(REPO_ROOT, local_rel.replace("/", os.sep))
         if remote_name == "config.py":
@@ -101,26 +119,35 @@ def deploy_node(node: dict) -> None:
         _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
         return (stdout.read().decode(errors="replace") + stderr.read().decode(errors="replace")).strip()
 
-    run("pkill -f 'python3 app.py'; fuser -k %d/tcp 2>/dev/null; true" % node["port"])
+    run(
+        "pkill -f 'python3 app.py'; pkill -f 'python3 dashboard.py'; "
+        "fuser -k %d/tcp 2>/dev/null; fuser -k %d/tcp 2>/dev/null; true"
+        % (node["port"], node["dashboard_port"])
+    )
     time.sleep(1)
 
     if node["name"] == "server":
         launch = (
             f"cd {node['app_dir']} && "
-            "bash -c './venv/bin/python3 app.py </dev/null >>server.log 2>&1 &'; "
+            "bash -c './venv/bin/python3 app.py </dev/null >>server.log 2>&1 &' && "
+            "bash -c './venv/bin/python3 dashboard.py </dev/null >>server_dashboard.log 2>&1 &'; "
             "sleep 1; echo LAUNCHED"
         )
     else:
         launch = (
             f"cd {node['app_dir']} && export NODE_ID={node['name']} && "
             f"bash -c 'NODE_ID={node['name']} ./venv/bin/python3 app.py "
-            "</dev/null >>client.log 2>&1 &'; sleep 1; echo LAUNCHED"
+            "</dev/null >>client.log 2>&1 &' && "
+            f"bash -c 'NODE_ID={node['name']} ./venv/bin/python3 dashboard.py "
+            "</dev/null >>client_dashboard.log 2>&1 &'; sleep 1; echo LAUNCHED"
         )
     print("  ", run(launch))
 
     time.sleep(1)
     health = run(f"curl -s -m 5 http://127.0.0.1:{node['port']}/health")
     print("  health:", health)
+    dashboard_health = run(f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{node['dashboard_port']}/")
+    print("  dashboard:", dashboard_health)
     client.close()
 
 
