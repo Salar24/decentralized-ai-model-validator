@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -94,6 +95,32 @@ class TestServerDashboard(unittest.TestCase):
         self.assertEqual(len(body["validators"]), 4)
         for node_id in ["client1", "client2", "client3", "client4"]:
             self.assertEqual(body["validators"][node_id]["last_signed_root"], "abc123")
+
+    def test_api_integrity_fetches_validators_concurrently(self):
+        delay = 0.3
+
+        def fake_get(url, timeout=None):
+            if url.endswith("/merkle"):
+                return FakeResponse({"root": "abc123", "entries": []})
+            time.sleep(delay)
+            return FakeResponse(
+                {"last_signed_root": "abc123", "last_signed_at": 111, "alert": None}
+            )
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            start = time.time()
+            resp = self.client.get("/api/integrity")
+            elapsed = time.time() - start
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 200)
+        # If the 4 validator calls ran sequentially, this would take at
+        # least 4 * delay seconds. Running concurrently, it should take
+        # roughly one delay's worth of time plus overhead.
+        self.assertLess(elapsed, 3 * delay)
 
     def test_api_integrity_marks_unreachable_validator(self):
         def fake_get(url, timeout=None):
