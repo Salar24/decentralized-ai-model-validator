@@ -1,0 +1,117 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+class FakeResponse:
+    def __init__(self, json_body, status_code=200):
+        self._json_body = json_body
+        self.status_code = status_code
+
+    def json(self):
+        return self._json_body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise Exception(f"status {self.status_code}")
+
+
+class TestServerDashboard(unittest.TestCase):
+    def setUp(self):
+        import dashboard as dashboard_module
+        self.dashboard_module = dashboard_module
+        self.client = dashboard_module.app.test_client()
+
+    def test_index_page_renders(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b"Pending proposals", resp.data)
+
+    def test_api_pending_proxies_server(self):
+        def fake_get(url, timeout=None):
+            self.assertTrue(url.endswith("/pending"))
+            return FakeResponse({"p1": {"status": "pending"}})
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/pending")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json(), {"p1": {"status": "pending"}})
+
+    def test_api_pending_handles_unreachable_server(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/pending")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
+    def test_api_resolved_proxies_server(self):
+        def fake_get(url, timeout=None):
+            self.assertTrue(url.endswith("/resolved"))
+            return FakeResponse({"p2": {"status": "deployed"}})
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/resolved")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json(), {"p2": {"status": "deployed"}})
+
+    def test_api_integrity_aggregates_merkle_and_validators(self):
+        def fake_get(url, timeout=None):
+            if url.endswith("/merkle"):
+                return FakeResponse({"root": "abc123", "entries": [1, 2, 3]})
+            return FakeResponse(
+                {"last_signed_root": "abc123", "last_signed_at": 111, "alert": None}
+            )
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/integrity")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        body = resp.get_json()
+        self.assertEqual(body["root"], "abc123")
+        self.assertEqual(body["leaf_count"], 3)
+        self.assertEqual(len(body["validators"]), 4)
+        for node_id in ["client1", "client2", "client3", "client4"]:
+            self.assertEqual(body["validators"][node_id]["last_signed_root"], "abc123")
+
+    def test_api_integrity_marks_unreachable_validator(self):
+        def fake_get(url, timeout=None):
+            if url.endswith("/merkle"):
+                return FakeResponse({"root": "abc123", "entries": []})
+            raise Exception("timeout")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/integrity")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        body = resp.get_json()
+        for node_id in ["client1", "client2", "client3", "client4"]:
+            self.assertEqual(body["validators"][node_id]["error"], "unreachable")
+
+
+if __name__ == "__main__":
+    unittest.main()

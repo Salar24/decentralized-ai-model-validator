@@ -6,6 +6,7 @@ CLIENTS = {
 }
 THRESHOLD   = 3
 SERVER_PORT = 5000
+DASHBOARD_PORT = 8000
 NODE_ID     = "server"
 KEY_DIR     = "/home/server/app/keys"
 MERKLE_LOG_PATH        = "/home/server/app/merkle_log.jsonl"

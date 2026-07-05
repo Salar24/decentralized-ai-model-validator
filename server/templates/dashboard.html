@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Validator Cluster — Coordinator</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Coordinator</h1>
+    <div class="root-chip" id="root-chip">root: <span id="root-value">—</span></div>
+  </header>
+
+  <main>
+    <section class="panel" id="pending-panel">
+      <h2>Pending proposals</h2>
+      <div id="pending-list" class="card-list"></div>
+    </section>
+
+    <section class="panel" id="history-panel">
+      <h2>Resolved history</h2>
+      <div id="history-list" class="card-list"></div>
+    </section>
+
+    <section class="panel" id="integrity-panel">
+      <h2>Cluster integrity</h2>
+      <div id="integrity-grid" class="integrity-grid"></div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+</body>
+</html>
