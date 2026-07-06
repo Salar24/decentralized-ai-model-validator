@@ -74,6 +74,36 @@ class TestServerDashboard(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json(), {"p2": {"status": "deployed"}})
 
+    def test_api_resolved_handles_unreachable_server(self):
+        def fake_get(url, timeout=None):
+            raise Exception("connection refused")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/resolved")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
+    def test_api_integrity_handles_unreachable_merkle(self):
+        def fake_get(url, timeout=None):
+            if url.endswith("/merkle"):
+                raise Exception("connection refused")
+            raise AssertionError("validator status should not be fetched when merkle fails")
+
+        original_get = self.dashboard_module.requests.get
+        self.dashboard_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/api/integrity")
+        finally:
+            self.dashboard_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertIn("error", resp.get_json())
+
     def test_api_integrity_aggregates_merkle_and_validators(self):
         def fake_get(url, timeout=None):
             if url.endswith("/merkle"):

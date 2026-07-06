@@ -153,9 +153,9 @@ model as SSH access today (see the design spec's non-goals).
    background Merkle-sync thread means request handlers and the sync thread share
    `MerkleTree`/`ProposalStore` state without locking — harmless under the
    single-threaded dev server today, but worth a note if this ever moves to a
-   threaded/production WSGI server. (The dashboard apps *are* run with
-   `threaded=True` — see the dashboard UI phase note above — but the underlying API
-   processes on port 5000/5001 are not.)
+   threaded/production WSGI server. (Both dashboard apps — `server/dashboard.py`
+   and `client/dashboard.py` — run with `threaded=True`; see the dashboard UI
+   phase note above; but the underlying API processes on port 5000/5001 are not.)
 4. **`debug_sig.py`**, referenced in the original notes as the next diagnostic step,
    was never created and isn't needed anymore — root cause is confirmed directly
    (documented above). Safe to drop from the plan.

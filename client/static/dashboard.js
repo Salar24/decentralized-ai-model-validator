@@ -43,6 +43,10 @@ function renderPending(proposals) {
       .then((r) => r.json())
       .then((data) => {
         findingsBox.innerHTML = "";
+        if (data.error) {
+          findingsBox.textContent = `Could not load auto-check findings: ${data.error}`;
+          return;
+        }
         findingsBox.appendChild(el("div", "meta", `Auto-check: ${data.decision || "unknown"}`));
         const list = el("ul", "findings-list");
         for (const reason of data.reasons || []) {
@@ -85,7 +89,7 @@ function renderHistory(proposals) {
     const card = el("div", "proposal-card");
     card.appendChild(el("div", "title", `${record.proposal.name} v${record.proposal.version}`));
     card.appendChild(el("div", `status-badge ${record.status}`, record.status));
-    const myVote = record.votes[window.NODE_ID];
+    const myVote = (record.votes || {})[window.NODE_ID];
     if (myVote) {
       card.appendChild(el("div", `vote-chip ${myVote.vote}`, `my vote: ${myVote.vote}`));
     }

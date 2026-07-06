@@ -78,4 +78,4 @@ def api_integrity():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=DASHBOARD_PORT)
+    app.run(host="0.0.0.0", port=DASHBOARD_PORT, threaded=True)
