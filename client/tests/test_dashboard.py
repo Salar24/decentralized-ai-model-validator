@@ -28,6 +28,54 @@ class TestClientDashboard(unittest.TestCase):
         dashboard_module.NODE_ID = "client1"
         self.dashboard_module = dashboard_module
         self.client = dashboard_module.app.test_client()
+        self._login()
+
+    def _login(self):
+        with self.client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+    def test_login_page_renders_when_not_authenticated(self):
+        anon_client = self.dashboard_module.app.test_client()
+        resp = anon_client.get("/login")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b"password", resp.data.lower())
+
+    def test_unauthenticated_page_request_redirects_to_login(self):
+        anon_client = self.dashboard_module.app.test_client()
+        resp = anon_client.get("/", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/login", resp.headers["Location"])
+
+    def test_unauthenticated_api_request_returns_401(self):
+        anon_client = self.dashboard_module.app.test_client()
+        resp = anon_client.get("/api/pending")
+        self.assertEqual(resp.status_code, 401)
+        self.assertIn("error", resp.get_json())
+
+    def test_login_with_correct_password_grants_access(self):
+        anon_client = self.dashboard_module.app.test_client()
+        resp = anon_client.post(
+            "/login",
+            data={"password": self.dashboard_module.DASHBOARD_PASSWORD},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 302)
+        resp = anon_client.get("/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_login_with_wrong_password_is_rejected(self):
+        anon_client = self.dashboard_module.app.test_client()
+        resp = anon_client.post("/login", data={"password": "wrong-password"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b"Incorrect password", resp.data)
+        resp = anon_client.get("/", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+
+    def test_logout_clears_session(self):
+        resp = self.client.get("/logout", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+        resp = self.client.get("/", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
 
     def test_index_page_renders(self):
         resp = self.client.get("/")

@@ -137,7 +137,62 @@ Full plan + task-by-task implementation record:
 
 This resolves item 8 below (UI dashboards). No login/auth was added to either
 dashboard by design — reaching a node's port 8000 is the trust boundary, same
-model as SSH access today (see the design spec's non-goals).
+model as SSH access today (see the design spec's non-goals). **Superseded
+by the update directly below**, once port 8000 was actually opened to the
+public internet and that trust boundary stopped applying.
+
+## Update 2026-07-06 — port 8000 opened + shared-password login
+
+Port 8000 is now open to the public internet (`ufw allow 8000/tcp`) on all 5
+nodes — confirmed via `ufw status verbose` before and after, and via a direct
+external `curl` from an outside machine to each node's `/login`, which timed
+out before this change and returns 200 after. This also gave a definitive
+answer to item 5 below: UFW **is** actually configured as documented for
+5000/5001 (verified directly via `ufw status verbose` as root on all 5
+nodes), not just "intended" — that part of item 5 is resolved, only the
+8000 gap (now closed) was missing.
+
+Since port 8000 is no longer restricted to the cluster's internal trust
+boundary, both dashboards now sit behind a shared-password login gate
+(`/login`, session-cookie based, `secrets.compare_digest` for the password
+check). `server/dashboard.py` and `client/dashboard.py` both gained a
+`before_request` hook that redirects unauthenticated page requests to
+`/login` and returns a 401 JSON error for unauthenticated `/api/*` calls
+(so the JSON API can't be curled directly, bypassing the UI). Session
+cookies last 30 days (`permanent_session_lifetime`) since this is a shared
+password for a research prototype, not per-user accounts — convenience over
+frequent re-login. The password is the same across all 5 dashboards, set via
+a `DASHBOARD_PASSWORD` environment variable at launch (never committed); the
+Flask session-signing key (`DASHBOARD_SECRET_KEY`) is auto-generated fresh
+by `deploy_cluster.py` on each run if not supplied, since nobody needs to
+remember it — a redeploy just invalidates existing sessions, which is fine.
+
+Live-verified end-to-end from an external machine against all 5 nodes:
+unauthenticated `GET /` redirects to `/login` (302); wrong password
+re-renders the login form with an error and does not grant access; correct
+password redirects and grants a working session (`GET /api/pending`
+returns real data afterward). This was live-verified against the real
+cluster, not just locally.
+
+**One real deployment bug found and fixed during this phase, not deferred:**
+`deploy_cluster.py`'s process-kill step (`pkill -f 'python3 dashboard.py'`)
+had apparently never actually killed the running dashboard process across
+*any* of this project's several redeploys so far — the original process
+from the very first live deployment was still serving on all 5 nodes,
+silently absorbing "Address already in use" from every subsequent
+`dashboard.py` launch attempt without visibly failing (the old process just
+kept answering requests with stale code). This was only caught now because
+the new code added a `/login` route the old process didn't have, making the
+mismatch visible as a 404. Fixed by manually force-killing the stale
+processes on all 5 nodes (`kill -9`) before this redeploy; the underlying
+`pkill` reliability issue in `deploy_cluster.py` itself has **not** been
+root-caused or hardened yet — see the new item 10 below.
+
+Also fixed in this phase: the two new `login.html` templates were initially
+missing from `deploy_cluster.py`'s `SERVER_FILES`/`CLIENT_FILES` maps,
+causing a `TemplateNotFound` 500 on `/login` on first redeploy attempt.
+Caught immediately via the live logs and fixed before considering this
+phase done.
 
 ## What's left
 
@@ -159,24 +214,34 @@ model as SSH access today (see the design spec's non-goals).
 4. **`debug_sig.py`**, referenced in the original notes as the next diagnostic step,
    was never created and isn't needed anymore — root cause is confirmed directly
    (documented above). Safe to drop from the plan.
-5. **UFW firewall rules** are documented as intended (`server:5000` open only to the 4
+5. ~~UFW firewall rules are documented as intended (`server:5000` open only to the 4
    client IPs, `client:5001` open only to the server) but were not verified as
-   actually configured during this audit — worth an explicit check if that's a
-   requirement for the research (currently the cluster relies on RSA signing rather
-   than network-layer restriction for authenticity, which is fine, but the two are
-   different guarantees).
+   actually configured during this audit~~ — **verified**, see the 2026-07-06 update
+   above: `ufw status verbose` confirms 5000/5001 are configured exactly as
+   documented on all 5 nodes. The cluster relies on RSA signing rather than
+   network-layer restriction for authenticity for 5000/5001, which is fine — the
+   two are different guarantees, and this item only tracked whether the
+   network-layer guarantee was *also* actually in place, which it is.
 6. **Automated tests now exist for the newer modules** (see above) but not for
    `validator.py`, `gen_keys.py`, or the original propose-path routes — still no
    regression protection there if thresholds or the signing scheme change.
 7. **Certificate doesn't bind to model content** — see "New limitation" above.
 8. ~~UI dashboards (server + validator, port 8000) — still at mockup stage, not
    built~~ — **done**, see the dashboard UI phase update above.
-9. **Port 8000 is not currently reachable from outside the cluster** — this
-   audit's live verification had to run every dashboard check over SSH
-   (`curl 127.0.0.1:8000/...` from inside each node), because direct external
-   `curl http://<node-ip>:8000/` from an outside machine timed out on every node.
-   Something in the current network path (cloud firewall, `ufw`, or similar) is
-   blocking inbound 8000, separate from the documented-but-unverified 5000/5001
+9. ~~Port 8000 is not currently reachable from outside the cluster~~ — **done**, see
+   the 2026-07-06 update above: port 8000 is now open to the public internet on
+   all 5 nodes, gated behind a shared-password login page.
+10. **`deploy_cluster.py`'s process-kill step is not reliable** — discovered during
+    the 2026-07-06 update (see above): `pkill -f 'python3 dashboard.py'` silently
+    failed to kill the running process across multiple prior redeploys on every
+    node, leaving stale code serving requests while every subsequent deploy
+    attempt logged "Address already in use" without the script surfacing this as
+    an error. Root cause not yet identified (works fine when run manually via a
+    plain SSH command — the failure is specific to running inside
+    `deploy_cluster.py`'s automated flow). Needs investigation before this script
+    can be trusted to actually restart processes on every run; in the meantime,
+    a manual `ps aux | grep dashboard` + `kill -9 <pid>` check after any redeploy
+    is a reasonable safety net.
    rules in item 5. Until this is opened (ideally scoped to whatever IPs/VPN a real
    human operator would view the dashboards from, not the open internet), the
    dashboards only work via an SSH tunnel or from a shell already on the node —

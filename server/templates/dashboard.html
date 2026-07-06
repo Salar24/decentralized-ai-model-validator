@@ -9,7 +9,10 @@
 <body>
   <header class="topbar">
     <h1>Coordinator</h1>
-    <div class="root-chip" id="root-chip">root: <span id="root-value">—</span></div>
+    <div class="topbar-right">
+      <div class="root-chip" id="root-chip">root: <span id="root-value">—</span></div>
+      <a class="logout-link" href="{{ url_for('logout') }}">Log out</a>
+    </div>
   </header>
 
   <main>

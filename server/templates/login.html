@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in — Coordinator</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+</head>
+<body class="login-page">
+  <form class="login-card" method="post">
+    <h1>Coordinator</h1>
+    <p class="meta">Enter the shared dashboard password to continue.</p>
+    {% if error %}<div class="login-error">{{ error }}</div>{% endif %}
+    <label>
+      Password
+      <input type="password" name="password" autofocus required>
+    </label>
+    <button type="submit">Log in</button>
+  </form>
+</body>
+</html>
