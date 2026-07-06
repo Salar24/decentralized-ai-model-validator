@@ -21,7 +21,6 @@ nobody needs to remember; a redeploy simply invalidates existing sessions.
 import json
 import os
 import secrets
-import shlex
 import sys
 import time
 
@@ -144,35 +143,70 @@ def deploy_node(node: dict) -> None:
         _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
         return (stdout.read().decode(errors="replace") + stderr.read().decode(errors="replace")).strip()
 
-    run(
-        "pkill -f 'python3 app.py'; pkill -f 'python3 dashboard.py'; "
-        "fuser -k %d/tcp 2>/dev/null; fuser -k %d/tcp 2>/dev/null; true"
-        % (node["port"], node["dashboard_port"])
-    )
-    time.sleep(1)
+    is_server = node["name"] == "server"
+    node_id_env = None if is_server else node["name"]
 
-    dashboard_env = (
-        f"DASHBOARD_PASSWORD={shlex.quote(DASHBOARD_PASSWORD)} "
-        f"DASHBOARD_SECRET_KEY={shlex.quote(DASHBOARD_SECRET_KEY)}"
+    api_unit = render_unit_file(
+        description=f"Validator API process for {node['name']}",
+        user=node["user"],
+        app_dir=node["app_dir"],
+        entrypoint="app.py",
+        log_file="server.log" if is_server else "client.log",
+        node_id_env=node_id_env,
+        needs_dashboard_env=False,
     )
+    dashboard_unit = render_unit_file(
+        description=f"Validator dashboard process for {node['name']}",
+        user=node["user"],
+        app_dir=node["app_dir"],
+        entrypoint="dashboard.py",
+        log_file="server_dashboard.log" if is_server else "client_dashboard.log",
+        node_id_env=node_id_env,
+        needs_dashboard_env=True,
+    )
+    dashboard_env_content = render_dashboard_env(DASHBOARD_PASSWORD, DASHBOARD_SECRET_KEY)
 
-    if node["name"] == "server":
-        launch = (
-            f"cd {node['app_dir']} && "
-            "bash -c './venv/bin/python3 app.py </dev/null >>server.log 2>&1 &' && "
-            f"bash -c '{dashboard_env} ./venv/bin/python3 dashboard.py "
-            "</dev/null >>server_dashboard.log 2>&1 &'; "
-            "sleep 1; echo LAUNCHED"
-        )
-    else:
-        launch = (
-            f"cd {node['app_dir']} && export NODE_ID={node['name']} && "
-            f"bash -c 'NODE_ID={node['name']} ./venv/bin/python3 app.py "
-            "</dev/null >>client.log 2>&1 &' && "
-            f"bash -c 'NODE_ID={node['name']} {dashboard_env} ./venv/bin/python3 dashboard.py "
-            "</dev/null >>client_dashboard.log 2>&1 &'; sleep 1; echo LAUNCHED"
-        )
-    print("  ", run(launch))
+    root_client = paramiko.SSHClient()
+    root_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    root_client.connect(node["ip"], username="root", password=PW, timeout=15)
+
+    def run_root(cmd, timeout=20):
+        _, stdout, stderr = root_client.exec_command(cmd, timeout=timeout)
+        out = stdout.read().decode(errors="replace")
+        err = stderr.read().decode(errors="replace")
+        exit_status = stdout.channel.recv_exit_status()
+        return exit_status, (out + err).strip()
+
+    # One-time migration safety net: force-kill any bare (non-systemd)
+    # process still holding these ports from before this phase existed.
+    # Safe to run every time — a no-op once systemd is the only thing
+    # managing these processes, since it won't match its own units' PIDs
+    # (systemd doesn't invoke them via a literal "python3 app.py" argv
+    # after the first exec).
+    run_root("pkill -9 -f 'python3 app.py'; pkill -9 -f 'python3 dashboard.py'; true")
+
+    root_sftp = root_client.open_sftp()
+    with root_sftp.open("/etc/systemd/system/validator-api.service", "w") as f:
+        f.write(api_unit)
+    with root_sftp.open("/etc/systemd/system/validator-dashboard.service", "w") as f:
+        f.write(dashboard_unit)
+    with root_sftp.open(f"{node['app_dir']}/dashboard.env", "w") as f:
+        f.write(dashboard_env_content)
+    root_sftp.chmod(f"{node['app_dir']}/dashboard.env", 0o600)
+    root_sftp.close()
+
+    exit_status, output = run_root("systemctl daemon-reload")
+    if exit_status != 0:
+        print(f"  SYSTEMD FAILED (daemon-reload, exit {exit_status}): {output}")
+
+    for unit in ("validator-api.service", "validator-dashboard.service"):
+        exit_status, output = run_root(f"systemctl enable {unit} && systemctl restart {unit}")
+        if exit_status != 0:
+            print(f"  SYSTEMD FAILED for {unit} (exit {exit_status}): {output}")
+        else:
+            print(f"  systemd: {unit} enabled+restarted")
+
+    root_client.close()
 
     time.sleep(1)
     health = run(f"curl -s -m 5 http://127.0.0.1:{node['port']}/health")
