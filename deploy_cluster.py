@@ -27,31 +27,6 @@ import time
 
 import paramiko
 
-PW = os.environ.get("CLUSTER_PASSWORD")
-if not PW:
-    print("Set CLUSTER_PASSWORD in the environment before running this script.")
-    sys.exit(1)
-
-DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD")
-if not DASHBOARD_PASSWORD:
-    print("Set DASHBOARD_PASSWORD in the environment before running this script.")
-    sys.exit(1)
-
-DASHBOARD_SECRET_KEY = os.environ.get("DASHBOARD_SECRET_KEY") or secrets.token_hex(32)
-
-REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-NODES_CONFIG_PATH = os.path.join(REPO_ROOT, "cluster_nodes.json")
-
-if not os.path.exists(NODES_CONFIG_PATH):
-    print(
-        f"Missing {NODES_CONFIG_PATH}. Copy cluster_nodes.example.json to "
-        "cluster_nodes.json and fill in real IPs (see SENSITIVE_NOTES.md)."
-    )
-    sys.exit(1)
-
-with open(NODES_CONFIG_PATH) as f:
-    NODE_ADDRESSES = json.load(f)
-
 SERVER_FILES = {
     "server/app.py": "app.py",
     "server/config.py": "config.py",
@@ -76,18 +51,49 @@ CLIENT_FILES = {
     "client/static/dashboard.js": "static/dashboard.js",
 }
 
-NODES = []
-for name, address in NODE_ADDRESSES.items():
-    is_server = name == "server"
-    NODES.append({
-        "name": name,
-        "ip": address["ip"],
-        "user": address["user"],
-        "app_dir": address["app_dir"],
-        "files": SERVER_FILES if is_server else CLIENT_FILES,
-        "port": 5000 if is_server else 5001,
-        "dashboard_port": 8000,
-    })
+
+def render_unit_file(
+    *,
+    description: str,
+    user: str,
+    app_dir: str,
+    entrypoint: str,
+    log_file: str,
+    node_id_env: str | None,
+    needs_dashboard_env: bool,
+) -> str:
+    """Render one systemd unit file's full text content for one process on
+    one node. Shared by both the API unit and the dashboard unit — the two
+    differ only in entrypoint, log file, and whether they need
+    EnvironmentFile= for the dashboard password/secret key."""
+    lines = [
+        "[Unit]",
+        f"Description={description}",
+        "After=network.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"User={user}",
+        f"WorkingDirectory={app_dir}",
+        f"ExecStart={app_dir}/venv/bin/python3 {entrypoint}",
+        "Restart=always",
+        "RestartSec=2",
+        f"StandardOutput=append:{app_dir}/{log_file}",
+        f"StandardError=append:{app_dir}/{log_file}",
+    ]
+    if node_id_env:
+        lines.append(f"Environment=NODE_ID={node_id_env}")
+    if needs_dashboard_env:
+        lines.append(f"EnvironmentFile={app_dir}/dashboard.env")
+    lines += ["", "[Install]", "WantedBy=multi-user.target", ""]
+    return "\n".join(lines)
+
+
+def render_dashboard_env(password: str, secret_key: str) -> str:
+    """Render the contents of dashboard.env (written with mode 0o600 on the
+    remote host), which the dashboard systemd unit loads via
+    EnvironmentFile=."""
+    return f"DASHBOARD_PASSWORD={password}\nDASHBOARD_SECRET_KEY={secret_key}\n"
 
 
 def _patched_config_content(local_path: str, node_name: str) -> str:
@@ -179,6 +185,44 @@ def deploy_node(node: dict) -> None:
 
 
 if __name__ == "__main__":
+    PW = os.environ.get("CLUSTER_PASSWORD")
+    if not PW:
+        print("Set CLUSTER_PASSWORD in the environment before running this script.")
+        sys.exit(1)
+
+    DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD")
+    if not DASHBOARD_PASSWORD:
+        print("Set DASHBOARD_PASSWORD in the environment before running this script.")
+        sys.exit(1)
+
+    DASHBOARD_SECRET_KEY = os.environ.get("DASHBOARD_SECRET_KEY") or secrets.token_hex(32)
+
+    REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+    NODES_CONFIG_PATH = os.path.join(REPO_ROOT, "cluster_nodes.json")
+
+    if not os.path.exists(NODES_CONFIG_PATH):
+        print(
+            f"Missing {NODES_CONFIG_PATH}. Copy cluster_nodes.example.json to "
+            "cluster_nodes.json and fill in real IPs (see SENSITIVE_NOTES.md)."
+        )
+        sys.exit(1)
+
+    with open(NODES_CONFIG_PATH) as f:
+        NODE_ADDRESSES = json.load(f)
+
+    NODES = []
+    for name, address in NODE_ADDRESSES.items():
+        is_server = name == "server"
+        NODES.append({
+            "name": name,
+            "ip": address["ip"],
+            "user": address["user"],
+            "app_dir": address["app_dir"],
+            "files": SERVER_FILES if is_server else CLIENT_FILES,
+            "port": 5000 if is_server else 5001,
+            "dashboard_port": 8000,
+        })
+
     for node in NODES:
         deploy_node(node)
     print("done")
