@@ -180,10 +180,19 @@ def deploy_node(node: dict) -> None:
     # One-time migration safety net: force-kill any bare (non-systemd)
     # process still holding these ports from before this phase existed.
     # Safe to run every time — a no-op once systemd is the only thing
-    # managing these processes, since it won't match its own units' PIDs
-    # (systemd doesn't invoke them via a literal "python3 app.py" argv
-    # after the first exec).
-    run_root("pkill -9 -f 'python3 app.py'; pkill -9 -f 'python3 dashboard.py'; true")
+    # managing these processes.
+    #
+    # Uses pgrep + kill -9 by exact PID rather than `pkill -9 -f`: live
+    # testing during this phase's rollout found `pkill -9 -f 'python3
+    # dashboard.py'` repeatedly failed to kill long-lived orphaned
+    # processes on this cluster (same PID survived 5+ retries), while
+    # `kill -9 <exact pid>` on the same PID succeeded instantly. Root
+    # cause not identified — pgrep+kill sidesteps whatever pkill's
+    # matching quirk is.
+    run_root(
+        "pgrep -f 'python3 app.py' | xargs -r kill -9; "
+        "pgrep -f 'python3 dashboard.py' | xargs -r kill -9; true"
+    )
 
     root_sftp = root_client.open_sftp()
     with root_sftp.open("/etc/systemd/system/validator-api.service", "w") as f:
