@@ -194,14 +194,87 @@ causing a `TemplateNotFound` 500 on `/login` on first redeploy attempt.
 Caught immediately via the live logs and fixed before considering this
 phase done.
 
+## Update 2026-07-06 (later) — systemd process supervision
+
+Shipped and live-verified against the real 5-node cluster: every process
+(the API on port 5000/5001 and the dashboard on port 8000, on all 5 nodes)
+is now managed by a systemd unit (`validator-api.service`,
+`validator-dashboard.service`) instead of a bare `python3 app.py` /
+`python3 dashboard.py` backgrounded over an SSH session. Both units run
+`Restart=always` and are `WantedBy=multi-user.target` (autostart on boot).
+`deploy_cluster.py` now opens a second, root SSH connection per node to
+write/update the two unit files and a restricted (`chmod 600`)
+`dashboard.env` (holding `DASHBOARD_PASSWORD`/`DASHBOARD_SECRET_KEY`, loaded
+via `EnvironmentFile=` — never inlined into the unit file itself, which is
+world-readable by default), then runs `systemctl daemon-reload`,
+`systemctl enable`, and `systemctl restart` unconditionally on every deploy
+— no "first run vs. later run" branching anywhere.
+
+Live-verified on all 5 nodes: `systemctl is-active`/`is-enabled` both show
+`active`/`enabled` for both units; the existing log files (`server.log`,
+`client.log`, `server_dashboard.log`, `client_dashboard.log`) still receive
+output unchanged; external `curl .../login` still returns 200 on all 5
+nodes. **Crash-recovery test performed live**: `systemctl kill -s SIGKILL`
+on client2's dashboard unit, confirmed systemd restarted it automatically
+within ~2 seconds with a new `MainPID` (`1138397` → `1142305`) — a direct,
+live-executed test of the exact guarantee this phase exists to provide.
+
+This resolves item 2 below (no process supervision).
+
+**Item 10's `pkill` reliability bug is now root-caused as far as this
+project needs, and fixed — differently than originally expected.** Rolling
+out this phase's systemd migration hit the *exact same symptom* one more
+time: the one-time migration step (`pkill -9 -f 'python3 dashboard.py'`,
+meant to clear the old bare process before systemd takes over) silently
+failed to kill the long-lived orphaned process on all 5 nodes — the same
+PID survived 5+ retries. Direct experimentation live on the cluster found
+the actual fix: `kill -9 <exact pid>` on the identical PID succeeded
+instantly every time, while `pkill -9 -f '<pattern>'` against the same
+process consistently did not. The true root cause of *why* `pkill -f`
+specifically fails against these processes on this cluster was not
+determined (a `pgrep`-then-`kill` combination sidesteps it rather than
+explaining it), but the fix is real and verified: `deploy_cluster.py`'s
+migration step now uses `pgrep -f '<pattern>' | xargs -r kill -9` instead
+of `pkill -9 -f '<pattern>'`, and a subsequent clean redeploy using the
+fixed line completed with zero stuck processes on any of the 5 nodes.
+
+**Post-merge whole-branch review caught a second bug in this same step,
+now also fixed:** the original `pgrep -f` patterns (`'python3 app.py'`,
+`'python3 dashboard.py'`) were too broad — the systemd unit's own
+`ExecStart=` line (`{app_dir}/venv/bin/python3 app.py`) also contains the
+substring `python3 app.py`, so the migration step was matching and
+`kill -9`-ing the *current, systemd-managed, just-deployed* process on
+every single deploy, not just the first one. `systemctl restart` a few
+lines later masked this (it always brought the service back up with
+current code), so it never surfaced as a visible failure, but the
+"no-op once systemd is the only thing managing these processes" claim
+this doc previously made was factually wrong — it was killing and
+immediately restarting the live process on *every* deploy. Fixed by
+narrowing the patterns to match only the old bare process's *relative*
+interpreter path (`./venv/bin/python3 app.py`), which the absolute-path
+systemd `ExecStart=` does not contain. The migration step is now
+genuinely a no-op after the first systemd-managed deploy on a node, as
+originally intended.
+
+Since this migration step only ever matters once per node (clearing the
+pre-systemd bare process) — every deploy after that first one is a plain
+`systemctl restart` against a process systemd already owns, a fundamentally
+different and more reliable code path — this bug cannot recur going
+forward now that all 5 nodes have completed the migration.
+
+Full design: `docs/superpowers/specs/2026-07-06-systemd-supervision-design.md`.
+Full plan + task-by-task implementation record:
+`docs/superpowers/plans/2026-07-06-systemd-supervision.md`.
+
 ## What's left
 
 1. ~~Merkle tree has no persistence~~ — **done**, see above.
-2. **No process supervision** — all 5 Flask API processes *and* both dashboard
-   processes now run as bare `python3 app.py` / `python3 dashboard.py` backgrounded
-   over an SSH session (via `deploy_cluster.py`). A node reboot or crash won't
-   self-recover. Consider systemd units per `SENSITIVE_NOTES.md`'s existing restart
-   commands.
+2. ~~No process supervision — all 5 Flask API processes and both dashboard
+   processes run as bare `python3 app.py` / `python3 dashboard.py` backgrounded
+   over an SSH session. A node reboot or crash won't self-recover~~ — **done**,
+   see the systemd process supervision update above: both processes on every
+   node are now systemd units with `Restart=always` and autostart on boot,
+   live-verified including an actual crash-recovery test.
 3. **Flask dev server in production** — every log shows the standard "WARNING: This
    is a development server" banner, for both the API and dashboard processes. Fine
    for research, but flag before any longer-running or higher-load use. The
@@ -231,19 +304,25 @@ phase done.
 9. ~~Port 8000 is not currently reachable from outside the cluster~~ — **done**, see
    the 2026-07-06 update above: port 8000 is now open to the public internet on
    all 5 nodes, gated behind a shared-password login page.
-10. **`deploy_cluster.py`'s process-kill step is not reliable** — discovered during
-    the 2026-07-06 update (see above): `pkill -f 'python3 dashboard.py'` silently
-    failed to kill the running process across multiple prior redeploys on every
-    node, leaving stale code serving requests while every subsequent deploy
-    attempt logged "Address already in use" without the script surfacing this as
-    an error. Root cause not yet identified (works fine when run manually via a
-    plain SSH command — the failure is specific to running inside
-    `deploy_cluster.py`'s automated flow). Needs investigation before this script
-    can be trusted to actually restart processes on every run; in the meantime,
-    a manual `ps aux | grep dashboard` + `kill -9 <pid>` check after any redeploy
-    is a reasonable safety net.
-   rules in item 5. Until this is opened (ideally scoped to whatever IPs/VPN a real
-   human operator would view the dashboards from, not the open internet), the
-   dashboards only work via an SSH tunnel or from a shell already on the node —
-   worth resolving before treating this phase as usable end-to-end by a human
-   outside the cluster.
+10. ~~`deploy_cluster.py`'s process-kill step is not reliable~~ — **fixed**, see
+    the systemd process supervision update above: the one-time migration step
+    now uses `pgrep -f '<pattern>' | xargs -r kill -9` instead of
+    `pkill -9 -f '<pattern>'`, which was empirically confirmed unreliable
+    against these specific long-lived processes on this cluster (true root
+    cause of *why* `pkill -f` failed here was not determined, but the fix is
+    verified live and, since this migration step only matters once per node,
+    cannot recur going forward — every later deploy is a plain
+    `systemctl restart` against a process systemd already owns). A second,
+    related bug found in post-merge review — the `pgrep -f` pattern also
+    matched the systemd unit's own (absolute-path) `ExecStart=` process,
+    making the "migration" step kill-and-restart the live process on *every*
+    deploy rather than being an actual no-op after the first one — is also
+    fixed, by narrowing the pattern to match only the old bare process's
+    relative interpreter path (`./venv/bin/python3 app.py`), which the
+    systemd-managed absolute path does not contain.
+11. **Dashboards are reachable from the open internet with only a shared
+    password protecting them** — appropriate for a research prototype per this
+    phase's explicit decision, but worth scoping port 8000 to specific IPs/a
+    VPN instead of "all" if this cluster is used beyond the current research
+    context, since a shared password alone is weaker than the network-layer
+    restriction the rest of the cluster (5000/5001) relies on.
