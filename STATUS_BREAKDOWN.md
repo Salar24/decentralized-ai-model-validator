@@ -237,6 +237,25 @@ explaining it), but the fix is real and verified: `deploy_cluster.py`'s
 migration step now uses `pgrep -f '<pattern>' | xargs -r kill -9` instead
 of `pkill -9 -f '<pattern>'`, and a subsequent clean redeploy using the
 fixed line completed with zero stuck processes on any of the 5 nodes.
+
+**Post-merge whole-branch review caught a second bug in this same step,
+now also fixed:** the original `pgrep -f` patterns (`'python3 app.py'`,
+`'python3 dashboard.py'`) were too broad — the systemd unit's own
+`ExecStart=` line (`{app_dir}/venv/bin/python3 app.py`) also contains the
+substring `python3 app.py`, so the migration step was matching and
+`kill -9`-ing the *current, systemd-managed, just-deployed* process on
+every single deploy, not just the first one. `systemctl restart` a few
+lines later masked this (it always brought the service back up with
+current code), so it never surfaced as a visible failure, but the
+"no-op once systemd is the only thing managing these processes" claim
+this doc previously made was factually wrong — it was killing and
+immediately restarting the live process on *every* deploy. Fixed by
+narrowing the patterns to match only the old bare process's *relative*
+interpreter path (`./venv/bin/python3 app.py`), which the absolute-path
+systemd `ExecStart=` does not contain. The migration step is now
+genuinely a no-op after the first systemd-managed deploy on a node, as
+originally intended.
+
 Since this migration step only ever matters once per node (clearing the
 pre-systemd bare process) — every deploy after that first one is a plain
 `systemctl restart` against a process systemd already owns, a fundamentally
@@ -293,7 +312,14 @@ Full plan + task-by-task implementation record:
     cause of *why* `pkill -f` failed here was not determined, but the fix is
     verified live and, since this migration step only matters once per node,
     cannot recur going forward — every later deploy is a plain
-    `systemctl restart` against a process systemd already owns).
+    `systemctl restart` against a process systemd already owns). A second,
+    related bug found in post-merge review — the `pgrep -f` pattern also
+    matched the systemd unit's own (absolute-path) `ExecStart=` process,
+    making the "migration" step kill-and-restart the live process on *every*
+    deploy rather than being an actual no-op after the first one — is also
+    fixed, by narrowing the pattern to match only the old bare process's
+    relative interpreter path (`./venv/bin/python3 app.py`), which the
+    systemd-managed absolute path does not contain.
 11. **Dashboards are reachable from the open internet with only a shared
     password protecting them** — appropriate for a research prototype per this
     phase's explicit decision, but worth scoping port 8000 to specific IPs/a

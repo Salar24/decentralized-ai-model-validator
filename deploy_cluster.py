@@ -91,7 +91,14 @@ def render_unit_file(
 def render_dashboard_env(password: str, secret_key: str) -> str:
     """Render the contents of dashboard.env (written with mode 0o600 on the
     remote host), which the dashboard systemd unit loads via
-    EnvironmentFile=."""
+    EnvironmentFile= (KEY=VALUE per line — not shell syntax, so an embedded
+    newline in either value would corrupt the file's line structure)."""
+    if "\n" in password or "\n" in secret_key:
+        raise ValueError(
+            "DASHBOARD_PASSWORD and DASHBOARD_SECRET_KEY must not contain "
+            "newlines — systemd's EnvironmentFile= format is one KEY=VALUE "
+            "per line, and a newline in a value would corrupt it."
+        )
     return f"DASHBOARD_PASSWORD={password}\nDASHBOARD_SECRET_KEY={secret_key}\n"
 
 
@@ -111,7 +118,11 @@ def _patched_config_content(local_path: str, node_name: str) -> str:
     return content
 
 
-def deploy_node(node: dict) -> None:
+def deploy_node(node: dict) -> bool:
+    """Deploy one node. Returns True if all systemd operations succeeded for
+    this node, False if daemon-reload/enable/restart failed for any unit —
+    the caller uses this to decide the process's overall exit code."""
+    success = True
     print(f"--- {node['name']} ---")
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -177,10 +188,17 @@ def deploy_node(node: dict) -> None:
         exit_status = stdout.channel.recv_exit_status()
         return exit_status, (out + err).strip()
 
-    # One-time migration safety net: force-kill any bare (non-systemd)
-    # process still holding these ports from before this phase existed.
-    # Safe to run every time — a no-op once systemd is the only thing
-    # managing these processes.
+    # One-time migration safety net: force-kill any bare (pre-systemd)
+    # process still holding these ports from before this phase existed. The
+    # old bare processes were launched with a relative interpreter path
+    # (`./venv/bin/python3 app.py`, from a shell wrapper like
+    # `bash -c './venv/bin/python3 app.py </dev/null >>server.log 2>&1 &'`),
+    # while the systemd unit's ExecStart= (see render_unit_file above) uses
+    # the *absolute* path `{app_dir}/venv/bin/python3 app.py`. The pattern
+    # below matches only the relative-path form, so it does not match the
+    # running systemd-managed process's own command line — it's a genuine
+    # no-op after the first systemd-managed deploy on a node, rather than
+    # killing-and-immediately-restarting the live process on every deploy.
     #
     # Uses pgrep + kill -9 by exact PID rather than `pkill -9 -f`: live
     # testing during this phase's rollout found `pkill -9 -f 'python3
@@ -190,8 +208,8 @@ def deploy_node(node: dict) -> None:
     # cause not identified — pgrep+kill sidesteps whatever pkill's
     # matching quirk is.
     run_root(
-        "pgrep -f 'python3 app.py' | xargs -r kill -9; "
-        "pgrep -f 'python3 dashboard.py' | xargs -r kill -9; true"
+        "pgrep -f '\\./venv/bin/python3 app\\.py' | xargs -r kill -9; "
+        "pgrep -f '\\./venv/bin/python3 dashboard\\.py' | xargs -r kill -9; true"
     )
 
     root_sftp = root_client.open_sftp()
@@ -207,13 +225,15 @@ def deploy_node(node: dict) -> None:
     exit_status, output = run_root("systemctl daemon-reload")
     if exit_status != 0:
         print(f"  SYSTEMD FAILED (daemon-reload, exit {exit_status}): {output}")
-
-    for unit in ("validator-api.service", "validator-dashboard.service"):
-        exit_status, output = run_root(f"systemctl enable {unit} && systemctl restart {unit}")
-        if exit_status != 0:
-            print(f"  SYSTEMD FAILED for {unit} (exit {exit_status}): {output}")
-        else:
-            print(f"  systemd: {unit} enabled+restarted")
+        success = False
+    else:
+        for unit in ("validator-api.service", "validator-dashboard.service"):
+            exit_status, output = run_root(f"systemctl enable {unit} && systemctl restart {unit}")
+            if exit_status != 0:
+                print(f"  SYSTEMD FAILED for {unit} (exit {exit_status}): {output}")
+                success = False
+            else:
+                print(f"  systemd: {unit} enabled+restarted")
 
     root_client.close()
 
@@ -225,6 +245,7 @@ def deploy_node(node: dict) -> None:
     dashboard_health = run(f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{node['dashboard_port']}/login")
     print("  dashboard:", dashboard_health)
     client.close()
+    return success
 
 
 if __name__ == "__main__":
@@ -266,6 +287,13 @@ if __name__ == "__main__":
             "dashboard_port": 8000,
         })
 
+    all_ok = True
     for node in NODES:
-        deploy_node(node)
-    print("done")
+        if not deploy_node(node):
+            all_ok = False
+
+    if all_ok:
+        print("done")
+    else:
+        print("done (with systemd failures on at least one node — see SYSTEMD FAILED lines above)")
+        sys.exit(1)
