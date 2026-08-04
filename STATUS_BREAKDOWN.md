@@ -266,6 +266,94 @@ Full design: `docs/superpowers/specs/2026-07-06-systemd-supervision-design.md`.
 Full plan + task-by-task implementation record:
 `docs/superpowers/plans/2026-07-06-systemd-supervision.md`.
 
+## Update 2026-08-04 — certificate/content-hash binding + dataset governance + independent artifact verification
+
+Shipped and live-verified against the real 5-node cluster, in two parts:
+
+**1. Closed the certificate/model-content binding gap (previously item 7 below).** A
+vote's signature now covers `{proposal_id, vote, content_hash}` instead of just
+`{proposal_id, vote}` — `content_hash` is `model_hash` for a model proposal or
+`dataset_hash` for a dataset proposal (`proposals.py`'s `binding_hash()`), and the server
+reconstructs it from **its own stored proposal**, never a caller-supplied value, before
+verifying. This means a compromised server can no longer collect valid approve
+signatures for one piece of content and then bundle a certificate claiming different
+content — the signatures themselves would fail to verify against the swapped hash. A new
+regression test (`test_cast_vote_signature_invalid_if_model_hash_swapped_after_signing`,
+plus a dataset-type equivalent) directly proves this: sign a vote, swap the stored hash,
+confirm the signature is then rejected. The Merkle proposal leaf also now records
+`model_hash` (previously only `model`/`version`), closing the other half of the gap
+described in the original "New limitation" note above.
+
+**2. Added dataset governance + independent artifact verification.** Motivated by a gap
+noted while comparing this project against the reference blockchain-based cloud-native
+AI security paper it's positioned against for the research writeup: neither that paper's
+design nor this project's own `dataset_signature`/`model_hash` checks previously verified
+a claimed hash against real content — both only proved internal consistency (a valid
+signature over *some* hash) and format, never that the hash actually corresponded to
+anything real. Two schema additions and one new proposal type close that gap here:
+- **`model_url`** on model proposals — each validator independently fetches it and
+  re-hashes the content, comparing to the claimed `model_hash` (`_check_model_artifact_hash`
+  in `client/validator.py`). Previously `model_hash` was just a claimed string in the
+  right format with nothing behind it.
+- **Dataset-approval proposals** (`type: "dataset"`, with `dataset_name`, `dataset_hash`,
+  `dataset_url`) — reuse the *exact same* propose → precheck → 3-of-4-vote → quorum
+  machinery as model proposals, but resolve into the `approved_datasets` registry
+  (`server/app.py`, persisted to `approved_datasets.json`, exposed via
+  `GET /approved-datasets`) instead of running `deploy.sh`. Each validator independently
+  fetches `dataset_url` and re-hashes it before voting (`_check_dataset_artifact_hash`) —
+  this is the one place the system actually *proves* a claimed dataset hash matches real
+  content, rather than trusting a signature over the hash string alone.
+- **Model proposals now check `dataset_hash` against the approved registry**
+  (`_check_dataset_approved`) instead of only checking its format — a proposer claiming
+  an approved dataset *name* while substituting a different (unapproved/altered) hash is
+  now caught and rejected, live-verified with exactly this attack (see below).
+
+Deliberate design point for the research writeup: the expensive verification (fetching
+and re-hashing real content over the network) happens once per dataset, at governance
+time. Every model proposal after that is a cheap registry lookup — the same
+propose/vote/Merkle-log path is reused for a second governance purpose rather than
+building a separate trust mechanism.
+
+**Live end-to-end verification against the real cluster** (not local-only): uploaded two
+real test artifacts to the server's Flask `static/` folder (exempt from the dashboard's
+login gate, so reachable by all validator nodes and used here purely as a stand-in
+content host for the simulation), computed their real sha256 hashes locally, then:
+1. Submitted a dataset-approval proposal from client1, confirmed `GET /precheck/<id>`
+   independently fetched and re-hashed the artifact and returned `"approve"`, got 3/4
+   approvals, confirmed `status: "deployed"` with **no** `deploy_output` (dataset
+   proposals don't run `deploy.sh`) and `certificate.type: "dataset"`, and confirmed
+   `GET /approved-datasets` now contained the new entry.
+2. Submitted a model proposal referencing that approved dataset with a matching
+   `model_url`, confirmed precheck passed every check including the new registry lookup
+   and artifact-hash match, got 3/4 approvals, confirmed `status: "deployed"` with a real
+   `deploy_output` and `certificate.type: "model"`.
+3. Submitted a model proposal claiming the **same approved dataset name** but with a
+   substituted `dataset_hash` (simulating a proposer lying about which dataset was
+   actually used) — confirmed `GET /precheck/<id>` correctly rejected it with
+   `"dataset_hash does not match the approved hash for 'ImageNet-2024-DCI'"`, without
+   ever needing a vote to catch it.
+
+**Two bugs found and fixed during this phase, not deferred:**
+- `client/validator.py`'s `_check_training_env`/`_check_metrics` indexed
+  `proposal["training_env"]`/`proposal["metrics"]` directly — a proposal missing either
+  top-level key (malformed, or a dataset-type proposal accidentally routed through the
+  model-validation path) would crash `validate_proposal()` with an unhandled `KeyError`
+  instead of cleanly rejecting. Fixed to use `.get(..., {})`; caught while writing tests
+  for the new dispatch logic, not the original ask, but adjacent and cheap to fix.
+- `deploy_cluster.py`'s SFTP session to this specific cluster's network path turned out
+  to be reproducibly flaky — connections dropped mid-session (not tied to any specific
+  operation; the failure point moved between `mkdir`/`stat`/first-file-upload across
+  repeated attempts) roughly 1 in 3 deploy attempts during this phase's rollout, most
+  likely a network/host characteristic of this Hetzner path rather than anything in the
+  script. True root cause not identified (mirrors the unresolved `pkill -f` root cause
+  from item 10's original fix). Mitigated, not fixed: `deploy_node()` calls are now
+  wrapped in a 3-attempt retry with backoff in the main loop, and `mkdir_p` checks
+  `sftp.stat()` before attempting a mutating `mkdir`. Eventually got a clean deploy to
+  all 5 nodes across a few script re-runs.
+
+Full design/plan docs were not written for this phase (small enough in scope to track
+here directly) — this update section is the record.
+
 ## What's left
 
 1. ~~Merkle tree has no persistence~~ — **done**, see above.
@@ -295,10 +383,14 @@ Full plan + task-by-task implementation record:
    network-layer restriction for authenticity for 5000/5001, which is fine — the
    two are different guarantees, and this item only tracked whether the
    network-layer guarantee was *also* actually in place, which it is.
-6. **Automated tests now exist for the newer modules** (see above) but not for
-   `validator.py`, `gen_keys.py`, or the original propose-path routes — still no
-   regression protection there if thresholds or the signing scheme change.
-7. **Certificate doesn't bind to model content** — see "New limitation" above.
+6. **Automated tests now exist for `validator.py`** (`client/tests/test_validator.py`,
+   added this phase — dataset/model artifact-hash checks, registry check, dispatch) in
+   addition to the newer modules from earlier phases. Still no tests for `gen_keys.py`
+   or the original synchronous propose-path routes' edge cases.
+7. ~~Certificate doesn't bind to model content~~ — **done**, see the 2026-08-04 update
+   above: votes now sign `{proposal_id, vote, content_hash}`, verified server-side
+   against the server's own stored proposal, live-verified and covered by regression
+   tests for both model and dataset proposal types.
 8. ~~UI dashboards (server + validator, port 8000) — still at mockup stage, not
    built~~ — **done**, see the dashboard UI phase update above.
 9. ~~Port 8000 is not currently reachable from outside the cluster~~ — **done**, see
@@ -326,3 +418,27 @@ Full plan + task-by-task implementation record:
     VPN instead of "all" if this cluster is used beyond the current research
     context, since a shared password alone is weaker than the network-layer
     restriction the rest of the cluster (5000/5001) relies on.
+12. **`model_url`/`dataset_url` fetches are an SSRF-shaped surface** — a validator
+    node will issue an HTTP GET to whatever URL a proposal supplies, from a
+    process that also holds that node's private key and cluster network
+    position. Fine for this research prototype's threat model (proposers are
+    already trusted cluster members with signing keys), but worth an explicit
+    caveat in the writeup, and a candidate hardening step (URL allowlist by
+    scheme/host, or routing artifact fetches through a sandboxed fetcher) if
+    this cluster ever accepts proposals from untrusted or external parties.
+13. **`approved_datasets` is server-authoritative, fetched live by validators over
+    HTTP** (`GET /approved-datasets`) rather than derived from the locally-verified
+    Merkle log each validator already cross-signs. Consistent with how proposal
+    content itself is already fetched live from the server rather than
+    reconstructed from Merkle leaves, but it does mean the registry inherits the
+    same trust-the-server-between-syncs window as the rest of live state — a
+    deliberate simplification for this phase, not a regression, but worth
+    tightening (e.g. deriving the registry from independently-verified Merkle
+    leaves instead) if the research writeup wants to claim the registry itself is
+    tamper-evident in real time rather than within the existing 60s sync window.
+14. **`deploy_cluster.py`'s SFTP session against this specific cluster's network
+    path is reproducibly flaky** (see the 2026-08-04 update above) — mitigated
+    with a 3-attempt retry-with-backoff around each node's deploy, but the true
+    root cause (mirrors the still-unexplained `pkill -f` unreliability from item
+    10) was not identified. Worth revisiting if it starts requiring more than a
+    couple of retries to get a clean deploy.

@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from proposals import ProposalStore, build_certificate
+from proposals import ProposalStore, binding_hash, build_certificate
 
 
 class TestProposalStore(unittest.TestCase):
@@ -99,9 +99,29 @@ class TestBuildCertificate(unittest.TestCase):
         node_ids = {v["node_id"] for v in cert["approving_votes"]}
         self.assertEqual(node_ids, {"client1", "client2"})
         self.assertEqual(cert["proposal_id"], "p1")
-        self.assertEqual(cert["model_hash"], "sha256:abc")
+        self.assertEqual(cert["type"], "model")
+        self.assertEqual(cert["content_hash"], "sha256:abc")
         self.assertEqual(cert["threshold"], 3)
         self.assertTrue(cert["certificate_hash"].startswith("sha256:"))
+
+    def test_certificate_binds_to_dataset_hash_for_dataset_proposals(self):
+        votes = {"client1": {"vote": "approve", "reasons": ["ok"], "signature": "sig1"}}
+        cert = build_certificate(
+            "p2", {"type": "dataset", "dataset_hash": "sha256:def"}, votes, threshold=3
+        )
+        self.assertEqual(cert["type"], "dataset")
+        self.assertEqual(cert["content_hash"], "sha256:def")
+
+
+class TestBindingHash(unittest.TestCase):
+    def test_model_proposal_binds_to_model_hash(self):
+        self.assertEqual(binding_hash({"model_hash": "sha256:abc"}), "sha256:abc")
+
+    def test_dataset_proposal_binds_to_dataset_hash(self):
+        self.assertEqual(
+            binding_hash({"type": "dataset", "dataset_hash": "sha256:def", "model_hash": None}),
+            "sha256:def",
+        )
 
 
 if __name__ == "__main__":

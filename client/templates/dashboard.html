@@ -31,12 +31,18 @@
       <div id="integrity-detail" class="integrity-card"></div>
     </section>
 
+    <section class="panel" id="approved-datasets-panel">
+      <h2>Approved dataset registry</h2>
+      <div id="approved-datasets-list" class="card-list"></div>
+    </section>
+
     <section class="panel" id="propose-panel">
-      <h2>Submit a proposal</h2>
+      <h2>Submit a model proposal</h2>
       <form id="propose-form" class="propose-form">
         <label>Name <input name="name" required></label>
         <label>Version <input name="version" required></label>
         <label>Model hash <input name="model_hash" placeholder="sha256:..." required></label>
+        <label>Model URL <input name="model_url" placeholder="https://..." required></label>
         <label>Dataset name <input name="dataset_name" required></label>
         <label>Dataset hash <input name="dataset_hash" placeholder="sha256:..." required></label>
         <label>Dataset signature (hex) <input name="dataset_signature" required></label>
@@ -49,6 +55,17 @@
         <button type="submit">Submit proposal</button>
       </form>
       <div id="propose-result" class="meta"></div>
+    </section>
+
+    <section class="panel" id="propose-dataset-panel">
+      <h2>Propose a dataset for the approved registry</h2>
+      <form id="propose-dataset-form" class="propose-form">
+        <label>Dataset name <input name="dataset_name" required></label>
+        <label>Dataset hash <input name="dataset_hash" placeholder="sha256:..." required></label>
+        <label>Dataset URL <input name="dataset_url" placeholder="https://..." required></label>
+        <button type="submit">Submit dataset proposal</button>
+      </form>
+      <div id="propose-dataset-result" class="meta"></div>
     </section>
   </main>
 

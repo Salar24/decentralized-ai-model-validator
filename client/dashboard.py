@@ -114,5 +114,14 @@ def api_integrity():
         return jsonify({"error": f"Could not reach local API: {exc}"}), 502
 
 
+@app.route("/api/approved-datasets")
+def api_approved_datasets():
+    try:
+        resp = requests.get(f"{SERVER_BASE}/approved-datasets", timeout=10)
+        return jsonify(resp.json()), resp.status_code
+    except Exception as exc:
+        return jsonify({"error": f"Could not reach server: {exc}"}), 502
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=DASHBOARD_PORT, threaded=True)

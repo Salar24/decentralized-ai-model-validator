@@ -13,6 +13,7 @@ NODE_ID     = "server"
 KEY_DIR     = "/home/server/app/keys"
 MERKLE_LOG_PATH        = "/home/server/app/merkle_log.jsonl"
 MERKLE_SYNC_INTERVAL_S = 60
+APPROVED_DATASETS_PATH = "/home/server/app/approved_datasets.json"
 
 # Shared password gate for the dashboard (port 8000), since it's open to the
 # public internet. Set via environment variable at launch time — never

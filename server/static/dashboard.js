@@ -7,6 +7,13 @@ function el(tag, className, text) {
   return node;
 }
 
+function proposalTitle(proposal) {
+  if (proposal.type === "dataset") {
+    return `[dataset] ${proposal.dataset_name}`;
+  }
+  return `${proposal.name} v${proposal.version}`;
+}
+
 function renderPending(proposals) {
   const container = document.getElementById("pending-list");
   container.innerHTML = "";
@@ -17,7 +24,7 @@ function renderPending(proposals) {
   }
   for (const [id, record] of entries) {
     const card = el("div", "proposal-card");
-    card.appendChild(el("div", "title", `${record.proposal.name} v${record.proposal.version}`));
+    card.appendChild(el("div", "title", proposalTitle(record.proposal)));
     card.appendChild(el("div", "meta", id));
 
     const tally = el("div", "vote-tally");
@@ -45,7 +52,7 @@ function renderHistory(proposals) {
   }
   for (const [id, record] of entries) {
     const card = el("div", "proposal-card");
-    card.appendChild(el("div", "title", `${record.proposal.name} v${record.proposal.version}`));
+    card.appendChild(el("div", "title", proposalTitle(record.proposal)));
     card.appendChild(el("div", "meta", id));
     card.appendChild(el("div", `status-badge ${record.status}`, record.status));
 
@@ -83,16 +90,34 @@ function renderIntegrity(data) {
   }
 }
 
+function renderApprovedDatasets(datasets) {
+  const container = document.getElementById("approved-datasets-list");
+  container.innerHTML = "";
+  const entries = Object.entries(datasets);
+  if (entries.length === 0) {
+    container.appendChild(el("div", "empty", "No datasets approved yet."));
+    return;
+  }
+  for (const [name, hash] of entries) {
+    const card = el("div", "proposal-card");
+    card.appendChild(el("div", "title", name));
+    card.appendChild(el("div", "meta", hash));
+    container.appendChild(card);
+  }
+}
+
 async function refresh() {
   try {
-    const [pendingResp, historyResp, integrityResp] = await Promise.all([
+    const [pendingResp, historyResp, integrityResp, datasetsResp] = await Promise.all([
       fetch("/api/pending"),
       fetch("/api/resolved"),
       fetch("/api/integrity"),
+      fetch("/api/approved-datasets"),
     ]);
     renderPending(await pendingResp.json());
     renderHistory(await historyResp.json());
     renderIntegrity(await integrityResp.json());
+    renderApprovedDatasets(await datasetsResp.json());
   } catch (err) {
     console.error("refresh failed", err);
   }

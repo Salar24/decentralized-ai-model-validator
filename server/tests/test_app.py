@@ -47,6 +47,8 @@ class TestServerApp(unittest.TestCase):
         app_module.store = app_module.ProposalStore(
             total_validators=len(app_module.CLIENTS), threshold=app_module.THRESHOLD
         )
+        app_module.APPROVED_DATASETS_PATH = os.path.join(self.tmp_dir.name, "approved_datasets.json")
+        app_module.approved_datasets = {}
         self.app_module = app_module
         self.client = app_module.app.test_client()
 
@@ -77,8 +79,28 @@ class TestServerApp(unittest.TestCase):
         )
         return resp
 
+    def _propose_dataset(self, proposer_id="client1", dataset_name="ImageNet-2024-v3"):
+        proposal = {
+            "type": "dataset",
+            "dataset_name": dataset_name,
+            "dataset_hash": "sha256:" + "d" * 64,
+            "dataset_url": "http://example/dataset.bin",
+        }
+        proposal_bytes = json.dumps(proposal, sort_keys=True).encode()
+        signature = sign_with(self.client_priv[proposer_id], proposal_bytes)
+        resp = self.client.post(
+            "/propose",
+            json={"proposer_id": proposer_id, "proposal": proposal, "signature": signature},
+        )
+        return resp
+
     def _cast_vote(self, proposal_id, node_id, vote, reasons=None):
-        vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
+        proposal = self.app_module.store.get(proposal_id)["proposal"]
+        content_hash = self.app_module.binding_hash(proposal)
+        vote_data = json.dumps(
+            {"proposal_id": proposal_id, "vote": vote, "content_hash": content_hash},
+            sort_keys=True,
+        ).encode()
         signature = sign_with(self.client_priv[node_id], vote_data)
         return self.client.post(
             "/cast-vote",
@@ -140,6 +162,83 @@ class TestServerApp(unittest.TestCase):
             },
         )
         self.assertEqual(resp.status_code, 403)
+
+    def test_cast_vote_signature_invalid_if_model_hash_swapped_after_signing(self):
+        """A validator's signature must be bound to the content_hash they
+        actually saw. If a compromised server swaps the proposal's model_hash
+        after a vote was signed (e.g. to relabel a future certificate), that
+        vote's signature must no longer verify — this is what closes the
+        certificate/model-content binding gap."""
+        proposal_id = self._propose().get_json()["proposal_id"]
+
+        original_model_hash = self.app_module.store.get(proposal_id)["proposal"]["model_hash"]
+        vote_data = json.dumps(
+            {"proposal_id": proposal_id, "vote": "approve", "content_hash": original_model_hash},
+            sort_keys=True,
+        ).encode()
+        signature = sign_with(self.client_priv["client1"], vote_data)
+
+        self.app_module.store.get(proposal_id)["proposal"]["model_hash"] = "sha256:" + "f" * 64
+
+        resp = self.client.post(
+            "/cast-vote",
+            json={
+                "node_id": "client1",
+                "proposal_id": proposal_id,
+                "vote": "approve",
+                "reasons": [],
+                "signature": signature,
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_cast_vote_signature_invalid_if_dataset_hash_swapped_after_signing(self):
+        """Same binding guarantee, exercised for a dataset-approval proposal:
+        a vote signed against the original dataset_hash must not verify if
+        the server later swaps in a different one before the registry write."""
+        proposal_id = self._propose_dataset().get_json()["proposal_id"]
+
+        original_hash = self.app_module.store.get(proposal_id)["proposal"]["dataset_hash"]
+        vote_data = json.dumps(
+            {"proposal_id": proposal_id, "vote": "approve", "content_hash": original_hash},
+            sort_keys=True,
+        ).encode()
+        signature = sign_with(self.client_priv["client1"], vote_data)
+
+        self.app_module.store.get(proposal_id)["proposal"]["dataset_hash"] = "sha256:" + "f" * 64
+
+        resp = self.client.post(
+            "/cast-vote",
+            json={
+                "node_id": "client1",
+                "proposal_id": proposal_id,
+                "vote": "approve",
+                "reasons": [],
+                "signature": signature,
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_approved_datasets_starts_empty(self):
+        resp = self.client.get("/approved-datasets")
+        self.assertEqual(resp.get_json(), {})
+
+    def test_dataset_proposal_resolves_and_updates_registry_without_deploying(self):
+        self.app_module.DEPLOY_SCRIPT = "/nonexistent/deploy.sh"
+        proposal_id = self._propose_dataset(dataset_name="ImageNet-2024-v3").get_json()["proposal_id"]
+        self._cast_vote(proposal_id, "client1", "approve")
+        self._cast_vote(proposal_id, "client2", "approve")
+        resp = self._cast_vote(proposal_id, "client3", "approve")
+
+        body = resp.get_json()
+        self.assertEqual(body["status"], "deployed")
+        self.assertIsNone(body["deploy_output"])
+        self.assertEqual(body["certificate"]["type"], "dataset")
+
+        registry_resp = self.client.get("/approved-datasets")
+        self.assertEqual(
+            registry_resp.get_json(), {"ImageNet-2024-v3": "sha256:" + "d" * 64}
+        )
 
     def test_cast_vote_resolves_deployed_at_threshold_and_runs_deploy(self):
         self.app_module.DEPLOY_SCRIPT = "/nonexistent/deploy.sh"

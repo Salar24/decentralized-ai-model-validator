@@ -39,6 +39,21 @@ def verify(node_id: str, data: bytes, sig_hex: str) -> bool:
         return False
 
 
+def _approved_datasets() -> dict:
+    try:
+        resp = requests.get(f"http://{SERVER_IP}:{SERVER_PORT}/approved-datasets", timeout=10)
+        resp.raise_for_status()
+        return resp.json()
+    except Exception:
+        return {}
+
+
+def _binding_hash(proposal: dict) -> str | None:
+    if proposal.get("type") == "dataset":
+        return proposal.get("dataset_hash")
+    return proposal.get("model_hash")
+
+
 verifier = MerkleVerifier(MERKLE_STATE_PATH, sign_fn=sign)
 
 
@@ -94,9 +109,12 @@ def cast_vote():
         return jsonify({"error": "Proposal not found on server"}), 404
 
     proposal = proposal_resp.json()["proposal"]
-    _, reasons = validate_proposal(proposal, _public_keys())
+    _, reasons = validate_proposal(proposal, _public_keys(), _approved_datasets())
 
-    vote_data = json.dumps({"proposal_id": proposal_id, "vote": vote}, sort_keys=True).encode()
+    vote_data = json.dumps(
+        {"proposal_id": proposal_id, "vote": vote, "content_hash": _binding_hash(proposal)},
+        sort_keys=True,
+    ).encode()
     signature = sign(vote_data)
 
     try:
@@ -132,7 +150,7 @@ def precheck(proposal_id):
         return jsonify({"error": "Proposal not found on server"}), 404
 
     proposal = proposal_resp.json()["proposal"]
-    decision, reasons = validate_proposal(proposal, _public_keys())
+    decision, reasons = validate_proposal(proposal, _public_keys(), _approved_datasets())
     return jsonify({"decision": decision, "reasons": reasons})
 
 

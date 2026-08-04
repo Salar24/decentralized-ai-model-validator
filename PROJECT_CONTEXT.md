@@ -1,12 +1,25 @@
 # Consensus-Based AI Model Security System
 
 ## Research Goal
-Replacing blockchain with a **consensus-based validation system for AI model security**.
-Before an AI model is deployed, a quorum of validator nodes independently verifies its
-integrity (dataset provenance, training environment, metrics) and a **human at each
-validator node** casts the actual approve/reject vote — informed by, but not bound to,
-the automatic checks' findings. This is lighter than blockchain but provides similar
-tamper-proof auditability via a persisted, cross-signed Merkle tree.
+Replacing blockchain with a **consensus-based validation system for AI model security**
+(working name in the research writeup: **DCI**). Before an AI model is deployed, a quorum
+of validator nodes independently verifies its integrity (dataset provenance, training
+environment, metrics) and a **human at each validator node** casts the actual
+approve/reject vote — informed by, but not bound to, the automatic checks' findings. This
+is lighter than blockchain but provides similar tamper-proof auditability via a persisted,
+cross-signed Merkle tree.
+
+Two proposal types now flow through the same consensus machinery:
+- **Dataset-approval proposals** — governance: quorum-approve a `(dataset_name,
+  dataset_hash)` pair into a registry, only after validators independently fetch
+  `dataset_url` and re-hash it themselves (proves the hash is real, not just claimed).
+- **Model-deployment proposals** — the original flow, now additionally requiring
+  `model_url` (independently re-hashed the same way) and a `dataset_hash` that matches
+  an already-approved registry entry, rather than being trusted on the proposer's word.
+
+This reuses the exact same propose/vote/quorum/Merkle-log path for both — the expensive
+independent-verification step (fetching and re-hashing real content) happens once per
+dataset at governance time; every model proposal after that is a cheap registry lookup.
 
 ---
 
@@ -28,11 +41,18 @@ tamper-proof auditability via a persisted, cross-signed Merkle tree.
     |  human reviews via dashboard (localhost:8000), sees validator.py's
     |  advisory findings (GET /precheck/<id>), then approves/rejects
     v        v         v
-  POST /cast-vote (client re-derives findings itself, signs {proposal_id, vote})
+  POST /cast-vote (client re-derives findings itself, signs
+                    {proposal_id, vote, content_hash})
              |
-          [Server]  <-- verifies each vote's signature
+          [Server]  <-- verifies each vote's signature against ITS OWN stored
+                         content_hash (model_hash for a model proposal,
+                         dataset_hash for a dataset proposal) — never a
+                         caller-supplied one, so a certificate can't later be
+                         relabelled with different content than what was signed
                          early-exit resolution:
-                           - approvals >= 3  -> "deployed" (+ certificate, runs deploy.sh)
+                           - approvals >= 3, type=model   -> "deployed" (+ certificate, runs deploy.sh)
+                           - approvals >= 3, type=dataset  -> "deployed" (+ certificate, added to
+                                                                approved_datasets registry, no deploy.sh)
                            - 3 approvals now impossible -> "rejected"
                          logs decision + certificate in Merkle tree
                          (no waiting on stragglers once the outcome is settled)
@@ -96,11 +116,15 @@ validators in one request cycle, auto-decides). The current model:
    to the server, server verifies and stores it as `pending`.
 2. A human at a validator node reviews `GET /precheck/<id>`'s advisory findings (computed
    by `validator.py`, run fresh — never trusted from the caller) and decides.
-3. The validator's `client/app.py` signs **`{proposal_id, vote}`** (not the model
-   content itself — see the certificate/model_hash binding limitation in
-   `STATUS_BREAKDOWN.md`) and forwards to the server's `POST /cast-vote`.
-4. The server verifies each vote's signature before counting it, and bundles a
-   certificate of the approving signatures once quorum resolves.
+3. The validator's `client/app.py` signs **`{proposal_id, vote, content_hash}`**, where
+   `content_hash` is `model_hash` for a model proposal or `dataset_hash` for a dataset
+   proposal — binding the vote to the actual content being approved, not just the
+   proposal ID. Forwards to the server's `POST /cast-vote`.
+4. The server independently reconstructs `content_hash` from **its own stored proposal**
+   (never a caller-supplied value) before verifying each vote's signature, and bundles a
+   certificate of the approving signatures once quorum resolves. This closes the gap
+   where a compromised server could relabel a certificate with different content than
+   what validators actually signed — see `proposals.py`'s `binding_hash()`.
 
 *(Note: an earlier synchronous design had the server itself sign and broadcast to a
 `/validate` endpoint on each client — that endpoint no longer exists.)*
@@ -111,12 +135,14 @@ validators in one request cycle, auto-decides). The current model:
 
 ```json
 {
+  "type":              "model",
   "name":              "resnet50-security-v2",
   "version":           "2.1.0",
   "description":       "Human readable description",
   "model_hash":        "sha256:<64 hex chars>",
+  "model_url":         "https://... — fetched and re-hashed independently by each validator",
   "dataset_name":      "ImageNet-2024-v3",
-  "dataset_hash":      "sha256:<64 hex chars>",
+  "dataset_hash":      "sha256:<64 hex chars> — must match the approved_datasets registry",
   "dataset_signature": "<hex — proposer's RSA signature of dataset_hash bytes>",
   "training_env": {
     "python_version":    "3.11.5",
@@ -133,11 +159,34 @@ validators in one request cycle, auto-decides). The current model:
 }
 ```
 
-Server automatically appends `_id`, `_proposer`, `_timestamp` before storing.
+`type` defaults to `"model"` when omitted. Server automatically appends `_id`,
+`_proposer`, `_timestamp` before storing.
+
+## Dataset-Approval Proposal Schema (governance)
+
+```json
+{
+  "type":         "dataset",
+  "dataset_name": "ImageNet-2024-v3",
+  "dataset_hash": "sha256:<64 hex chars>",
+  "dataset_url":  "https://... — fetched and re-hashed independently by each validator"
+}
+```
+
+Goes through the identical propose → precheck → 3-of-4 vote → quorum flow as a model
+proposal. On reaching quorum, the server adds `{dataset_name: dataset_hash}` to the
+persisted `approved_datasets` registry (`GET /approved-datasets`) instead of running
+`deploy.sh`. This is the one place the system actually *proves* a claimed dataset hash
+matches real content — a model proposal later just does a cheap registry lookup rather
+than repeating the expensive fetch-and-hash check.
 
 ---
 
 ## Validation Logic (advisory — informs the human, doesn't decide alone)
+
+Dispatches on `proposal["type"]` (`validate_proposal` in `client/validator.py`).
+
+### Model proposals (`validate_model_proposal`)
 
 | Check | Rule |
 |-------|------|
@@ -145,15 +194,26 @@ Server automatically appends `_id`, `_proposer`, `_timestamp` before storing.
 | `model_hash` format | Must be `sha256:` + 64 lowercase hex chars |
 | `dataset_hash` format | Must be `sha256:` + 64 lowercase hex chars |
 | Dataset signature | Proposer's RSA signature of `dataset_hash.encode()` must verify with proposer's public key |
+| **Dataset approved** | `dataset_name`/`dataset_hash` must match an entry in the `approved_datasets` registry (fetched fresh from the server, `GET /approved-datasets`) — not just internally consistent, actually governance-approved |
 | Training framework | Must be one of: `pytorch`, `tensorflow`, `jax`, `sklearn` |
 | Python version | Must be Python 3.x |
 | `packages_hash` format | Must be `sha256:` + 64 lowercase hex chars |
 | Accuracy | `>= 0.70` |
 | Loss | `<= 1.00` |
 | Freshness | Proposal `_timestamp` must be within 600 seconds (10 min) |
+| **Model artifact hash** | Validator independently fetches `model_url` and re-hashes the content — must equal claimed `model_hash`. Proves the hash corresponds to real, retrievable content rather than an arbitrary string |
 
-Defined in `client/validator.py` — thresholds are constants at the top of the file.
-Exposed to a human (not auto-applied) via `GET /precheck/<id>` and the dashboard.
+### Dataset-approval proposals (`validate_dataset_proposal`)
+
+| Check | Rule |
+|-------|------|
+| Schema | `dataset_name`, `dataset_hash`, `dataset_url` present |
+| `dataset_hash` format | Must be `sha256:` + 64 lowercase hex chars |
+| Freshness | Same 600s window |
+| **Dataset artifact hash** | Validator independently fetches `dataset_url` and re-hashes the content — must equal claimed `dataset_hash`. This is the check that actually answers "how do we know they're not lying about the dataset hash" — everything downstream (the registry, model proposals) just trusts this one verified result |
+
+Thresholds are constants at the top of `client/validator.py`. Exposed to a human (not
+auto-applied) via `GET /precheck/<id>` and the dashboard.
 
 ---
 
@@ -162,31 +222,38 @@ Exposed to a human (not auto-applied) via `GET /precheck/<id>` and the dashboard
 ```
 server/
   app.py             — Flask API (port 5000): /propose, /pending, /resolved,
-                        /cast-vote, /proposal/<id>, /merkle, /health
+                        /cast-vote, /proposal/<id>, /approved-datasets, /merkle, /health
   dashboard.py        — Flask dashboard app (port 8000): coordinator UI, proxies
-                        server-side to app.py, gated behind login
+                        server-side to app.py, gated behind login (static/ folder is
+                        exempt from the login gate — used to host test artifacts for
+                        model_url/dataset_url fetch-and-hash verification)
   merkle.py           — MerkleTree, now persisted to disk (merkle_log.jsonl) and
                         cross-signed with validators every 60s
-  proposals.py        — ProposalStore: pending/resolved state, quorum resolution
-  config.py           — client IPs, threshold, ports, DASHBOARD_PASSWORD/SECRET_KEY
-                        (env-var-backed, fill in your own IPs)
-  deploy.sh           — runs on approved proposals
+  proposals.py        — ProposalStore: pending/resolved state, quorum resolution;
+                        binding_hash() picks model_hash vs dataset_hash by proposal type
+  config.py           — client IPs, threshold, ports, DASHBOARD_PASSWORD/SECRET_KEY,
+                        APPROVED_DATASETS_PATH (env-var-backed, fill in your own IPs)
+  deploy.sh           — runs on approved MODEL proposals only (dataset-approval
+                        proposals update the registry instead, no deploy.sh)
   templates/, static/ — dashboard HTML/CSS/JS (dashboard.html, login.html)
   tests/              — pytest suite for merkle/proposals/app/dashboard
 
 client/
   app.py              — Flask API (port 5001): /propose, /cast-vote, /precheck/<id>,
                         /merkle-sync, /integrity-status, /health
-  dashboard.py        — Flask dashboard app (port 8000): validator UI (propose form,
-                        pending queue with advisory findings, vote buttons, vote
-                        history, integrity status), gated behind login
+  dashboard.py        — Flask dashboard app (port 8000): validator UI (model propose
+                        form, dataset propose form, pending queue with advisory
+                        findings, vote buttons, vote history, integrity status,
+                        approved-dataset registry view), gated behind login
   config.py           — server IP, port, NODE_ID from env var, DASHBOARD_PASSWORD/
                         SECRET_KEY
-  validator.py        — advisory validation logic (core research file)
+  validator.py        — advisory validation logic (core research file); dispatches
+                        model vs dataset proposals, fetches+re-hashes model_url/
+                        dataset_url artifacts independently of the proposer's claim
   merkle_verify.py     — independent root recomputation + tamper-detection for the
                         periodic Merkle sync
   templates/, static/ — dashboard HTML/CSS/JS
-  tests/              — pytest suite for app/dashboard/merkle_verify
+  tests/              — pytest suite for app/dashboard/merkle_verify/validator
 
 deploy_cluster.py       — reusable paramiko deploy script: uploads code, renders and
                           installs systemd units, restarts via systemctl (reads
@@ -238,9 +305,19 @@ test_proposal.py        — fires a test proposal through the system
 - [x] Phase 10 — Dashboard password login + port 8000 opened to the public internet
 - [x] Phase 11 — Systemd process supervision (replaces bare backgrounded processes;
       live-verified crash-recovery)
-- [ ] Phase 12 — see `STATUS_BREAKDOWN.md`'s "What's left" for the current, actively
-      maintained list of open items (test coverage gaps, certificate/model_hash
-      binding limitation, open-port-8000 tradeoff, etc.)
+- [x] Phase 12 — Certificate/model-content binding: votes now sign `{proposal_id, vote,
+      content_hash}`, server verifies against its own stored proposal, closing the gap
+      where a compromised server could relabel a certificate with different content
+      than what validators actually signed
+- [x] Phase 13 — Dataset governance + independent artifact verification: `model_url`/
+      `dataset_url` fields, validators independently fetch and re-hash both artifacts
+      rather than trusting claimed hashes, and a new dataset-approval proposal type
+      (reusing the same propose/vote/quorum machinery) feeds a quorum-approved
+      `approved_datasets` registry that model proposals are checked against — all
+      live-verified end-to-end (dataset approved → model referencing it deployed →
+      model claiming an unapproved/substituted dataset hash correctly rejected)
+- [ ] Phase 14 — see `STATUS_BREAKDOWN.md`'s "What's left" for the current, actively
+      maintained list of open items
 
 For the detailed, continuously-updated done-vs-left breakdown (including live
 verification methodology and any bugs found/fixed along the way), see

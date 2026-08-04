@@ -70,6 +70,16 @@ def api_resolved():
         return jsonify({"error": f"Could not reach server API: {exc}"}), 502
 
 
+@app.route("/api/approved-datasets")
+def api_approved_datasets():
+    try:
+        resp = requests.get(f"{API_BASE}/approved-datasets", timeout=10)
+        resp.raise_for_status()
+        return jsonify(resp.json()), resp.status_code
+    except Exception as exc:
+        return jsonify({"error": f"Could not reach server API: {exc}"}), 502
+
+
 @app.route("/api/integrity")
 def api_integrity():
     try:

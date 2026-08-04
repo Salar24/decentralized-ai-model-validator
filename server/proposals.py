@@ -73,6 +73,17 @@ class ProposalStore:
             record["status"] = "rejected"
 
 
+def binding_hash(proposal: dict) -> str | None:
+    """The content hash a vote is cryptographically bound to: model_hash for
+    a deployment proposal, dataset_hash for a dataset-approval proposal.
+    Used both when verifying vote signatures and when building the
+    certificate, so a certificate can never be re-labelled with different
+    content than what validators actually signed."""
+    if proposal.get("type") == "dataset":
+        return proposal.get("dataset_hash")
+    return proposal.get("model_hash")
+
+
 def build_certificate(proposal_id: str, proposal: dict, votes: dict, threshold: int) -> dict:
     approving_votes = [
         {"node_id": node_id, "signature": v["signature"]}
@@ -81,7 +92,8 @@ def build_certificate(proposal_id: str, proposal: dict, votes: dict, threshold: 
     ]
     bundle = {
         "proposal_id": proposal_id,
-        "model_hash": proposal.get("model_hash"),
+        "type": proposal.get("type", "model"),
+        "content_hash": binding_hash(proposal),
         "approving_votes": approving_votes,
         "threshold": threshold,
         "resolved_at": time.time(),

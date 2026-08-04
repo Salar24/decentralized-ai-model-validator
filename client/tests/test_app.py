@@ -18,6 +18,22 @@ class FakeResponse:
     def json(self):
         return self._json_body
 
+    def raise_for_status(self):
+        pass
+
+
+class FakeHTTPContent:
+    """Mimics requests.Response for validator.py's artifact-hash checks
+    (which read .content and call .raise_for_status(), not .json())."""
+
+    def __init__(self, content: bytes, status_code=200):
+        self.content = content
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise Exception(f"HTTP {self.status_code}")
+
 
 class TestClientApp(unittest.TestCase):
     def setUp(self):
@@ -160,6 +176,86 @@ class TestClientApp(unittest.TestCase):
             self.app_module.requests.get = original_get
 
         self.assertEqual(resp.status_code, 404)
+
+    def test_precheck_dispatches_dataset_proposal_to_dataset_validation(self):
+        import hashlib
+
+        # client/app.py and validator.py both `import requests`, so they
+        # share the exact same module object — one fake_get must handle
+        # every URL this request touches (proposal fetch, approved-datasets
+        # fetch, and validator.py's own dataset_url artifact fetch).
+        content = b"real dataset bytes"
+        dataset_proposal = {
+            "type": "dataset",
+            "dataset_name": "ImageNet-2024-v3",
+            "dataset_hash": "sha256:" + hashlib.sha256(content).hexdigest(),
+            "dataset_url": "http://example/dataset.bin",
+            "_timestamp": __import__("time").time(),
+        }
+
+        def fake_get(url, timeout=None):
+            if url.endswith("/approved-datasets"):
+                return FakeResponse({})
+            if url == "http://example/dataset.bin":
+                return FakeHTTPContent(content)
+            return FakeResponse({"proposal": dataset_proposal})
+
+        original_get = self.app_module.requests.get
+        self.app_module.requests.get = fake_get
+        try:
+            resp = self.client.get("/precheck/d1")
+        finally:
+            self.app_module.requests.get = original_get
+
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["decision"], "approve")
+
+    def test_cast_vote_rejects_model_proposal_with_dataset_not_in_registry(self):
+        proposal = {
+            "name": "resnet50",
+            "version": "1.0.0",
+            "model_hash": "sha256:" + "a" * 64,
+            "model_url": "http://example/model.bin",
+            "dataset_name": "UnapprovedDataset",
+            "dataset_hash": "sha256:" + "b" * 64,
+            "dataset_signature": "00",
+            "training_env": {
+                "python_version": "3.11.5",
+                "framework": "pytorch",
+                "framework_version": "2.1.0",
+                "packages_hash": "sha256:" + "c" * 64,
+            },
+            "metrics": {"accuracy": 0.9, "loss": 0.1},
+            "_proposer": "client1",
+        }
+
+        def fake_get(url, timeout=None):
+            if url.endswith("/approved-datasets"):
+                return FakeResponse({})  # registry empty — nothing approved
+            return FakeResponse({"proposal": proposal})
+
+        forwarded = {}
+
+        def fake_post(url, json=None, timeout=None):
+            forwarded["json"] = json
+            return FakeResponse({"status": "pending"})
+
+        original_get = self.app_module.requests.get
+        original_post = self.app_module.requests.post
+        self.app_module.requests.get = fake_get
+        self.app_module.requests.post = fake_post
+        try:
+            resp = self.client.post(
+                "/cast-vote", json={"proposal_id": "p1", "vote": "approve"}
+            )
+        finally:
+            self.app_module.requests.get = original_get
+            self.app_module.requests.post = original_post
+
+        self.assertEqual(resp.status_code, 200)
+        reasons = forwarded["json"]["reasons"]
+        self.assertTrue(any("not in the approved dataset registry" in r for r in reasons))
 
     def test_merkle_sync_accepts_valid_payload_and_signs(self):
         from merkle_verify import compute_root

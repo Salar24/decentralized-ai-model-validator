@@ -22,6 +22,13 @@ async function castVote(proposalId, vote, button) {
   refresh();
 }
 
+function proposalTitle(proposal) {
+  if (proposal.type === "dataset") {
+    return `[dataset] ${proposal.dataset_name}`;
+  }
+  return `${proposal.name} v${proposal.version}`;
+}
+
 function renderPending(proposals) {
   const container = document.getElementById("pending-list");
   container.innerHTML = "";
@@ -33,7 +40,7 @@ function renderPending(proposals) {
 
   for (const [id, record] of entries) {
     const card = el("div", "proposal-card");
-    card.appendChild(el("div", "title", `${record.proposal.name} v${record.proposal.version}`));
+    card.appendChild(el("div", "title", proposalTitle(record.proposal)));
     card.appendChild(el("div", "meta", id));
 
     const findingsBox = el("div", "meta", "Loading auto-check findings…");
@@ -87,7 +94,7 @@ function renderHistory(proposals) {
   }
   for (const [id, record] of entries) {
     const card = el("div", "proposal-card");
-    card.appendChild(el("div", "title", `${record.proposal.name} v${record.proposal.version}`));
+    card.appendChild(el("div", "title", proposalTitle(record.proposal)));
     card.appendChild(el("div", `status-badge ${record.status}`, record.status));
     const myVote = (record.votes || {})[window.NODE_ID];
     if (myVote) {
@@ -112,16 +119,34 @@ function renderIntegrity(status) {
   }
 }
 
+function renderApprovedDatasets(datasets) {
+  const container = document.getElementById("approved-datasets-list");
+  container.innerHTML = "";
+  const entries = Object.entries(datasets);
+  if (entries.length === 0) {
+    container.appendChild(el("div", "empty", "No datasets approved yet."));
+    return;
+  }
+  for (const [name, hash] of entries) {
+    const card = el("div", "proposal-card");
+    card.appendChild(el("div", "title", name));
+    card.appendChild(el("div", "meta", hash));
+    container.appendChild(card);
+  }
+}
+
 async function refresh() {
   try {
-    const [pendingResp, historyResp, integrityResp] = await Promise.all([
+    const [pendingResp, historyResp, integrityResp, datasetsResp] = await Promise.all([
       fetch("/api/pending"),
       fetch("/api/my-history"),
       fetch("/api/integrity"),
+      fetch("/api/approved-datasets"),
     ]);
     renderPending(await pendingResp.json());
     renderHistory(await historyResp.json());
     renderIntegrity(await integrityResp.json());
+    renderApprovedDatasets(await datasetsResp.json());
   } catch (err) {
     console.error("refresh failed", err);
   }
@@ -132,9 +157,11 @@ document.getElementById("propose-form").addEventListener("submit", async (event)
   const form = event.target;
   const data = new FormData(form);
   const proposal = {
+    type: "model",
     name: data.get("name"),
     version: data.get("version"),
     model_hash: data.get("model_hash"),
+    model_url: data.get("model_url"),
     dataset_name: data.get("dataset_name"),
     dataset_hash: data.get("dataset_hash"),
     dataset_signature: data.get("dataset_signature"),
@@ -151,6 +178,38 @@ document.getElementById("propose-form").addEventListener("submit", async (event)
   };
 
   const resultBox = document.getElementById("propose-result");
+  resultBox.textContent = "Submitting…";
+  try {
+    const resp = await fetch("/api/propose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ proposal }),
+    });
+    const body = await resp.json();
+    resultBox.textContent = resp.ok
+      ? `Submitted. proposal_id: ${body.proposal_id}`
+      : `Error: ${body.error || "submission failed"}`;
+    if (resp.ok) {
+      form.reset();
+      refresh();
+    }
+  } catch (err) {
+    resultBox.textContent = `Error: ${err}`;
+  }
+});
+
+document.getElementById("propose-dataset-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = new FormData(form);
+  const proposal = {
+    type: "dataset",
+    dataset_name: data.get("dataset_name"),
+    dataset_hash: data.get("dataset_hash"),
+    dataset_url: data.get("dataset_url"),
+  };
+
+  const resultBox = document.getElementById("propose-dataset-result");
   resultBox.textContent = "Submitting…";
   try {
     const resp = await fetch("/api/propose", {

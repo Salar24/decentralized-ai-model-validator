@@ -131,9 +131,14 @@ def deploy_node(node: dict) -> bool:
     sftp = client.open_sftp()
     def mkdir_p(remote_path):
         try:
+            sftp.stat(remote_path)
+            return  # already exists — skip the mutating mkdir call entirely
+        except IOError:
+            pass
+        try:
             sftp.mkdir(remote_path)
         except IOError:
-            pass  # already exists
+            pass  # created concurrently, or already exists
 
     mkdir_p(f"{node['app_dir']}/templates")
     mkdir_p(f"{node['app_dir']}/static")
@@ -289,8 +294,18 @@ if __name__ == "__main__":
 
     all_ok = True
     for node in NODES:
-        if not deploy_node(node):
-            all_ok = False
+        for attempt in range(1, 4):
+            try:
+                if not deploy_node(node):
+                    all_ok = False
+                break
+            except (paramiko.ssh_exception.SSHException, EOFError, OSError) as exc:
+                if attempt == 3:
+                    print(f"  {node['name']}: giving up after 3 attempts ({exc})")
+                    all_ok = False
+                    break
+                print(f"  {node['name']}: connection dropped ({exc}), retrying ({attempt}/3)...")
+                time.sleep(3)
 
     if all_ok:
         print("done")
