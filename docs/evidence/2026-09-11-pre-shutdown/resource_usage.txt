@@ -1,0 +1,97 @@
+=== server resource usage ===
+--uptime--
+ 13:37:47 up 132 days, 15:00,  2 users,  load average: 0.13, 0.05, 0.01
+--mem--
+               total        used        free      shared  buff/cache   available
+Mem:           7.6Gi       629Mi       1.6Gi       4.8Mi       5.7Gi       7.0Gi
+Swap:             0B          0B          0B
+--merkle log disk size--
+308K	/home/server/app/merkle_log.jsonl
+4.0K	/home/server/app/approved_datasets.json
+--systemd status--
+NRestarts=0
+ExecMainStartTimestamp=Thu 2026-09-03 06:55:21 UTC
+ActiveState=active
+SubState=running
+NRestarts=0
+ExecMainStartTimestamp=Thu 2026-09-03 06:55:21 UTC
+ActiveState=active
+SubState=running
+
+
+=== client1 resource usage ===
+--uptime--
+ 13:37:48 up 132 days, 15:23,  1 user,  load average: 0.08, 0.02, 0.01
+--mem--
+               total        used        free      shared  buff/cache   available
+Mem:           1.9Gi       425Mi       176Mi       4.8Mi       1.5Gi       1.5Gi
+Swap:             0B          0B          0B
+--merkle log disk size--
+--systemd status--
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-09-02 06:50:14 UTC
+ActiveState=active
+SubState=running
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-09-02 06:50:14 UTC
+ActiveState=active
+SubState=running
+
+
+=== client2 resource usage ===
+--uptime--
+ 13:37:50 up 132 days, 15:23,  1 user,  load average: 0.01, 0.01, 0.00
+--mem--
+               total        used        free      shared  buff/cache   available
+Mem:           1.9Gi       420Mi       334Mi       4.7Mi       1.3Gi       1.5Gi
+Swap:             0B          0B          0B
+--merkle log disk size--
+--systemd status--
+NRestarts=0
+ExecMainStartTimestamp=Fri 2026-09-11 07:00:02 UTC
+ActiveState=active
+SubState=running
+NRestarts=0
+ExecMainStartTimestamp=Fri 2026-09-11 07:00:02 UTC
+ActiveState=active
+SubState=running
+
+
+=== client3 resource usage ===
+--uptime--
+ 13:37:51 up 132 days, 15:23,  1 user,  load average: 0.03, 0.02, 0.00
+--mem--
+               total        used        free      shared  buff/cache   available
+Mem:           1.9Gi       440Mi       204Mi       4.8Mi       1.4Gi       1.4Gi
+Swap:             0B          0B          0B
+--merkle log disk size--
+--systemd status--
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-09-02 06:45:46 UTC
+ActiveState=active
+SubState=running
+NRestarts=0
+ExecMainStartTimestamp=Wed 2026-09-02 06:45:46 UTC
+ActiveState=active
+SubState=running
+
+
+=== client4 resource usage ===
+--uptime--
+ 13:37:53 up 132 days, 15:23,  1 user,  load average: 0.00, 0.00, 0.00
+--mem--
+               total        used        free      shared  buff/cache   available
+Mem:           1.9Gi       451Mi       190Mi       4.8Mi       1.4Gi       1.4Gi
+Swap:             0B          0B          0B
+--merkle log disk size--
+--systemd status--
+NRestarts=0
+ExecMainStartTimestamp=Thu 2026-09-03 06:41:25 UTC
+ActiveState=active
+SubState=running
+NRestarts=0
+ExecMainStartTimestamp=Thu 2026-09-03 06:41:25 UTC
+ActiveState=active
+SubState=running
+
+

@@ -1,0 +1,25 @@
+{
+  "trials": 10,
+  "wall_clock_total_s": 2.564,
+  "throughput_per_sec": 3.8994,
+  "propose_to_quorum_resolution": {
+    "n": 10,
+    "mean_s": 0.2563,
+    "median_s": 0.2572,
+    "p95_s": 0.2797,
+    "min_s": 0.2342,
+    "max_s": 0.2797
+  },
+  "raw_latencies_s": [
+    0.2666,
+    0.2425,
+    0.2447,
+    0.2629,
+    0.2342,
+    0.2502,
+    0.2567,
+    0.2797,
+    0.2577,
+    0.268
+  ]
+}

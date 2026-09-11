@@ -442,3 +442,115 @@ here directly) — this update section is the record.
     root cause (mirrors the still-unexplained `pkill -f` unreliability from item
     10) was not identified. Worth revisiting if it starts requiring more than a
     couple of retries to get a clean deploy.
+15. **Neither DCI nor the reference blockchain paper can prove a model was
+    *causally* trained on its claimed dataset — this is a fundamental limit,
+    not an implementation gap, and belongs in the manuscript's limitations
+    section explicitly rather than being glossed over.**
+    - **What's actually verified today:** the claimed `dataset_hash` matches a
+      real, quorum-approved dataset (not fabricated, not substituted — see
+      the 2026-08-04 dataset-governance update above), and the claimed
+      `model_hash` corresponds to real, fetchable artifact content (not an
+      arbitrary string). Both are closed gaps the reference paper's design
+      doesn't address at all — it never verifies claimed hashes against real
+      content either.
+    - **What's not, and can't be, verified by any signature-based scheme:**
+      that the model at `model_url` was *causally produced by* training on
+      the data behind `dataset_hash`. A proposer can claim an approved,
+      legitimate dataset while actually training on (or fabricating) something
+      else entirely, and no check in this system — or in the reference
+      blockchain paper's design — would catch it. Proving that requires a
+      fact about the physical training process (what data actually flowed
+      through a GPU), which cryptographic signatures over hashes cannot
+      establish after the fact, regardless of whether the ledger is a
+      blockchain or DCI's Merkle log.
+    - **Candidate mitigation discussed, not built: a shard-manifest + signed
+      training log.** Approved datasets would carry a manifest of
+      shard/chunk hashes (not just one whole-dataset hash) — reusing this
+      repo's existing Merkle-tree code. A proposer would submit a signed log
+      of which shard hashes were consumed during training; validators would
+      confirm every logged shard hash actually appears in the approved
+      dataset's manifest, optionally spot-checking a random sample against
+      the real content. This raises the cost of a lazy/careless lie (claiming
+      wildly unrelated data) and is buildable with existing infrastructure,
+      but **does not close the causal-training gap** — a proposer can still
+      fabricate a plausible log without having trained on anything, since
+      nothing forces the log-writing process to actually be the training
+      process. Only hardware attestation (a TEE proving *this exact code, on
+      this exact hardware, produced this log*) closes that specific loophole,
+      and TEEs carry their own well-documented attack history (side-channels,
+      vendor-key compromises) — not pursued here: these are plain VMs with no
+      TEE-capable hardware exposed, and GPU confidential computing is
+      bleeding-edge, deployable-in-theory-only for a research prototype at
+      this scope.
+    - **Framing for the manuscript:** this is not a DCI-specific weakness to
+      apologize for — it's a ceiling every hash-and-sign provenance scheme
+      hits, blockchain included, for the same underlying reason. Stating it
+      explicitly, with the layered "what's proven vs. what fundamentally
+      can't be" breakdown above, is more defensible than implying either
+      system solves model provenance end-to-end.
+
+## Update 2026-09-11 — live latency benchmark run + evidence archived before cluster shutdown
+
+The manuscript's Section 6.4 (`docs/evidence/...` — see below) previously proposed
+a benchmark methodology and explicitly labeled it "not yet run." With the
+cluster about to be decommissioned, that methodology was actually executed
+live against all 5 real nodes — this is genuine measured data, not a
+projection, and item 15 above's honest framing continues to apply: these
+numbers describe DCI's own protocol latency, not a blockchain comparison.
+
+**What was run:** a benchmark script uploaded to and executed *on the server
+node* (avoiding the SSH-per-step overhead that made earlier ad-hoc live demos
+unsuitable for timing), driving the real client APIs over the cluster's real
+internal network with zero simulated human review delay:
+
+- **Model deployment** (propose → 3 automated approvals → `deployed`): two
+  independent 50-trial runs. Run 1: mean 0.320s, median 0.320s, p95 0.346s,
+  min 0.298s, max 0.352s. Run 2: mean 0.317s, p95 0.338s. Throughput
+  ≈3.1–3.2 proposals/sec sustained, single proposer, no concurrency.
+- **Dataset approval** (propose → 3 automated approvals → `deployed`):
+  10 trials, mean 0.256s, median 0.257s, p95 0.280s, throughput ≈3.9/sec —
+  faster than model deployment, consistent with one fewer registry check per
+  vote.
+- Both proposal types resolved successfully in 100% of trials (60/60).
+
+**Before shutdown, a full evidence bundle was pulled from the live cluster and
+committed to the repo at `docs/evidence/2026-09-11-pre-shutdown/`** (see that
+directory's own `README.md` for the file-by-file breakdown), since this is the
+last point any of it can be captured firsthand:
+
+- The two benchmark scripts and their raw JSON output (latencies, throughput).
+- A full Merkle log snapshot (308 KB, all leaves + root) — the complete real
+  audit trail this project's live testing produced.
+- The final `approved_datasets` registry snapshot.
+- `public_keys.json` (public key material only — safe to keep, no private keys).
+- Per-node resource usage: host uptime (132 days on the underlying VMs),
+  memory, Merkle-log disk size, and systemd restart counts — **0 restarts on
+  every unit, every node**, at capture time, corroborating the earlier
+  crash-recovery claim with a real long-run reliability number rather than
+  just the one-off `SIGKILL` test.
+- `ufw status verbose` from all 5 nodes, confirming the documented firewall
+  topology (item 5 above) was still actually enforced at the end of the
+  project's life, not just at the point it was last checked.
+- Deployed-code hashes (`sha256sum`) for `server/app.py`, `proposals.py`,
+  `merkle.py` cross-checked against the repo — byte-identical, confirming no
+  drift had crept in since the last deploy.
+
+**What this does *not* provide, stated the same way the manuscript states it:**
+no equivalent blockchain baseline was stood up on this infrastructure, so
+there is still no number for "DCI is N× faster than blockchain" — only for
+"DCI resolves a decision in ~0.3s under these conditions." That comparison is
+the one piece of the original benchmark methodology still undone; everything
+else in it has now actually been executed, on the real cluster, before it
+went away.
+
+## Update 2026-09-11 (same day) — cluster decommissioning
+
+The 5-node live cluster is being shut down after this evidence capture. Going
+forward, this repo's code should be read as the historical, final state of
+what ran in production — `PROJECT_CONTEXT.md`'s architecture description and
+this file's "What's left" list below remain accurate as a record of the
+system as built and verified, but **there is no longer live infrastructure to
+re-verify against.** Any future work on this codebase (e.g. the blockchain
+baseline benchmark, or the registry Merkle-derivation fix in item 13) will
+need a fresh deployment — `cluster_nodes.json`/`SENSITIVE_NOTES.md` describe
+infrastructure that, as of this update, no longer exists.

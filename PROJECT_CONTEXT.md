@@ -86,6 +86,16 @@ validators in one request cycle, auto-decides). The current model:
 - Proposer also votes as a validator
 
 ### Infrastructure
+
+> **As of 2026-09-11, the live 5-node cluster has been decommissioned.**
+> Everything below describes the architecture as it was built and verified
+> while the cluster was running. A full evidence bundle (live benchmark
+> results, final Merkle log, registry state, firewall config, resource
+> usage) was captured before shutdown and committed at
+> `docs/evidence/2026-09-11-pre-shutdown/`. Re-verifying anything here
+> against live infrastructure now requires a fresh deployment —
+> `cluster_nodes.json`/`SENSITIVE_NOTES.md` describe nodes that no longer exist.
+
 - 1 Server node (coordinator) + 4 Client nodes (validators/proposers), all Ubuntu 24.04
 - Server API on port 5000 (open only to the 4 client IPs via `ufw`), client API on port
   5001 (open only to the server), both confirmed configured as documented
@@ -316,8 +326,18 @@ test_proposal.py        — fires a test proposal through the system
       `approved_datasets` registry that model proposals are checked against — all
       live-verified end-to-end (dataset approved → model referencing it deployed →
       model claiming an unapproved/substituted dataset hash correctly rejected)
-- [ ] Phase 14 — see `STATUS_BREAKDOWN.md`'s "What's left" for the current, actively
-      maintained list of open items
+- [x] Phase 14 — Live latency benchmark (2026-09-11): real measured propose→quorum
+      latency for both proposal types (model deployment ≈0.32s mean/50 trials ×2
+      runs, dataset approval ≈0.26s mean/10 trials), run on the server node itself
+      to avoid SSH-relay timing artifacts. Full evidence bundle (benchmark scripts +
+      raw results, final Merkle log, registry snapshot, per-node resource usage and
+      firewall state, public keys) captured and committed to
+      `docs/evidence/2026-09-11-pre-shutdown/` immediately before the cluster was
+      decommissioned. Still missing: a matched blockchain baseline on equivalent
+      infrastructure to turn this into a "DCI is N× faster" number.
+- [ ] Phase 15 — see `STATUS_BREAKDOWN.md`'s "What's left" for the current, actively
+      maintained list of open items. No live cluster remains to verify against;
+      any future phase requires a fresh deployment first.
 
 For the detailed, continuously-updated done-vs-left breakdown (including live
 verification methodology and any bugs found/fixed along the way), see

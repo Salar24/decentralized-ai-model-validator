@@ -1,0 +1,83 @@
+=== server ufw status ===
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    Anywhere                  
+5000                       ALLOW IN    178.156.199.222           
+5000                       ALLOW IN    178.156.192.128           
+5000                       ALLOW IN    178.156.194.188           
+5000                       ALLOW IN    5.161.214.117             
+8000/tcp                   ALLOW IN    Anywhere                   # dashboard
+22 (v6)                    ALLOW IN    Anywhere (v6)             
+8000/tcp (v6)              ALLOW IN    Anywhere (v6)              # dashboard
+
+
+
+=== client1 ufw status ===
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    Anywhere                  
+5001                       ALLOW IN    178.156.142.173           
+8000/tcp                   ALLOW IN    Anywhere                   # dashboard
+22 (v6)                    ALLOW IN    Anywhere (v6)             
+8000/tcp (v6)              ALLOW IN    Anywhere (v6)              # dashboard
+
+
+
+=== client2 ufw status ===
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    Anywhere                  
+5001                       ALLOW IN    178.156.142.173           
+8000/tcp                   ALLOW IN    Anywhere                   # dashboard
+22 (v6)                    ALLOW IN    Anywhere (v6)             
+8000/tcp (v6)              ALLOW IN    Anywhere (v6)              # dashboard
+
+
+
+=== client3 ufw status ===
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    Anywhere                  
+5001                       ALLOW IN    178.156.142.173           
+8000/tcp                   ALLOW IN    Anywhere                   # dashboard
+22 (v6)                    ALLOW IN    Anywhere (v6)             
+8000/tcp (v6)              ALLOW IN    Anywhere (v6)              # dashboard
+
+
+
+=== client4 ufw status ===
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22                         ALLOW IN    Anywhere                  
+5001                       ALLOW IN    178.156.142.173           
+8000/tcp                   ALLOW IN    Anywhere                   # dashboard
+22 (v6)                    ALLOW IN    Anywhere (v6)             
+8000/tcp (v6)              ALLOW IN    Anywhere (v6)              # dashboard
+
+
+
