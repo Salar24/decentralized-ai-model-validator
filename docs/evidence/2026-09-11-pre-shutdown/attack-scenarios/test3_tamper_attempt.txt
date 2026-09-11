@@ -1,0 +1,11 @@
+=== Baseline: client4's integrity status before the tamper attempt ===
+{"alert":null,"last_signed_at":1789135167.7013297,"last_signed_root":"c1043ce4db2ff4333b84b73302fa856603949045c9049ef1917076d282e238a9"}
+
+
+=== Injecting a fabricated Merkle leaf + wrong root, posing as the server's sync push ===
+{"accepted":false,"alert":"root mismatch: server claimed 0000000000000000000000000000000000000000000000000000000000abcd, recomputed deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef","signature":null}
+
+
+=== client4's integrity status after the tamper attempt (should show the alert) ===
+{"alert":"root mismatch: server claimed 0000000000000000000000000000000000000000000000000000000000abcd, recomputed deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef","last_signed_at":1789135167.7013297,"last_signed_root":"c1043ce4db2ff4333b84b73302fa856603949045c9049ef1917076d282e238a9"}
+

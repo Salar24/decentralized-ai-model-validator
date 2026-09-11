@@ -1,0 +1,10 @@
+=== Direct attempt to reach server API (port 5000) from an unwhitelisted IP ===
+HTTP status: 000 | curl exit: 28
+
+=== Direct attempt to reach client1 API (port 5001) from an unwhitelisted IP ===
+HTTP status: 000 | curl exit: 28
+
+=== Unauthenticated attempt against the public dashboard's JSON API ===
+{"error":"unauthorized"}
+
+HTTP status: 401

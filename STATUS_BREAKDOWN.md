@@ -543,6 +543,29 @@ the one piece of the original benchmark methodology still undone; everything
 else in it has now actually been executed, on the real cluster, before it
 went away.
 
+**Also captured before shutdown: the reference paper's own three tested attack
+scenarios (data poisoning, unauthorized access, log tampering), reproduced live
+against DCI** — a methodologically matched comparison rather than an abstract
+architecture table. Archived at
+`docs/evidence/2026-09-11-pre-shutdown/attack-scenarios/` (see that folder's own
+`README.md`):
+
+1. **Data poisoning equivalent** — a model proposal claimed an approved
+   dataset's name with a substituted content hash (valid signature, dishonest
+   content claim only). Rejected at precheck before any vote:
+   `"dataset_hash does not match the approved hash"`.
+2. **Unauthorized access** — direct requests to the coordinator and validator
+   APIs from a non-allowlisted IP got no response at all (firewall-level drop);
+   an unauthenticated request to the public dashboard's JSON API got a clean
+   `401`. Both the network-layer and app-layer controls held.
+3. **Log tampering** — a fabricated `/merkle-sync` payload (fake leaf, wrong
+   root) posted directly to a validator was rejected outright
+   (`accepted: false`, with an alert), immediately visible in that validator's
+   own integrity status.
+
+All three land in the manuscript as Section 4.1, alongside the reference
+paper's own reported result for the same scenario in each case.
+
 ## Update 2026-09-11 (same day) — cluster decommissioning
 
 The 5-node live cluster is being shut down after this evidence capture. Going
