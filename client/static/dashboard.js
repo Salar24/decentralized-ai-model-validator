@@ -71,14 +71,19 @@ function renderPending(proposals) {
     card.appendChild(toggle);
     card.appendChild(rawBox);
 
-    const actions = el("div", "vote-actions");
-    const approveBtn = el("button", "approve", "Approve");
-    const rejectBtn = el("button", "reject", "Reject");
-    approveBtn.addEventListener("click", () => castVote(id, "approve", approveBtn));
-    rejectBtn.addEventListener("click", () => castVote(id, "reject", rejectBtn));
-    actions.appendChild(approveBtn);
-    actions.appendChild(rejectBtn);
-    card.appendChild(actions);
+    const myVote = (record.votes || {})[window.NODE_ID];
+    if (myVote) {
+      card.appendChild(el("div", `vote-chip ${myVote.vote}`, `my vote: ${myVote.vote} — awaiting other validators`));
+    } else {
+      const actions = el("div", "vote-actions");
+      const approveBtn = el("button", "approve", "Approve");
+      const rejectBtn = el("button", "reject", "Reject");
+      approveBtn.addEventListener("click", () => castVote(id, "approve", approveBtn));
+      rejectBtn.addEventListener("click", () => castVote(id, "reject", rejectBtn));
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      card.appendChild(actions);
+    }
 
     container.appendChild(card);
   }
