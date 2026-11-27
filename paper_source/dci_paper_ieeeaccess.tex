@@ -1,0 +1,479 @@
+\documentclass{ieeeaccess}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\history{Date of publication xxxx 00, 0000, date of current version xxxx 00, 0000.}
+
+\title{Decentralized Cryptographic Integrity (DCI): A Consensus-Based Alternative to Blockchain Protocols for Cloud-Native AI Security}
+
+\author{\uppercase{Ezaan Abrar}\authorrefmark{1},
+\uppercase{Raja Salar Abbas}\authorrefmark{1},
+\uppercase{Md Rasel Al Mamun}\authorrefmark{1},
+\uppercase{Bell Eapen}\authorrefmark{1},
+\uppercase{Rishikesh Sahay}\authorrefmark{1},
+\uppercase{Elyson Ariza De La Cruz}\authorrefmark{2}}
+
+\address[1]{Department of Management Information Systems, College of Business and Management, University of Illinois Springfield, One University Plaza, Springfield, IL 62703, USA}
+\address[2]{Department of Information Technology and Artificial Intelligence, School of Computer and Information Sciences, University of the Cumberlands, 6355 College Station Drive, Williamsburg, KY 40769, USA}
+
+\tfootnote{This work is a research project output and has not received external sponsor or financial support.}
+
+\markboth
+{Abrar \headeretal: Decentralized Cryptographic Integrity (DCI)}
+{Abrar \headeretal: Decentralized Cryptographic Integrity (DCI)}
+
+\begin{abstract}
+Cloud-native Artificial Intelligence (AI) deployments increasingly need a way to prove that a model reaching production was reviewed by the people who signed off on it, was trained on data that was itself verified, and has not been silently replaced afterward. Blockchain-based ledgers are frequently proposed for this problem, typically by anchoring model-version hashes to a permissioned chain and enforcing access policy through smart contracts. This paper presents and empirically evaluates the Decentralised Cryptographic Integrity (DCI) architecture \cite{treo2026}, proposed in our team's earlier research pitch: a governance system that separates the decentralization of a trust \emph{decision} from the replication of the \emph{data} behind it, using multisignature quorum voting among independent validator nodes, independent re-verification of submitted artifacts, and a cross-signed Merkle audit log. We describe a working prototype of this architecture -- RSA-signed proposals aggregated under a 3-of-4 quorum rule, independent artifact re-hashing, dataset governance, and a periodically cross-verified Merkle log -- built and evaluated as a genuinely running five-node cluster rather than a paper design. We construct three threat scenarios directly from a STRIDE and MITRE ATLAS analysis (Section~6) -- content substitution against the dataset registry, unauthorized access to cluster APIs, and tampering with the audit log -- and show the live cluster detects and rejects each one. We report measured end-to-end latency for 110 live trials and are explicit about what the prototype does and does not establish: it implements quorum-based governance, independent verification, and tamper-evident logging in full, but it is not a cryptographic threshold-signature scheme, does not yet have a controlled blockchain baseline to benchmark against, and does not implement the hardware-based attestation layer of the full DCI vision, since no attestable hardware was available for this evaluation. We discuss precisely what each of these gaps means for the guarantees the system can and cannot make.
+\end{abstract}
+
+\begin{keywords}
+Decentralized cryptographic integrity, Consensus protocols, Blockchain alternatives, AI model security, Cloud-native security, Merkle trees, Threshold cryptography, Model provenance, Dataset governance, STRIDE, MITRE ATLAS
+\end{keywords}
+
+\titlepgskip=-15pt
+
+\maketitle
+
+\section{Introduction}
+\label{sec:introduction}
+
+There is a growing requirement to be able to demonstrate that models in production have been reviewed by those who have seen the model, trained on verified datasets and not been replaced \cite{adeyinka2025, guntupalli2025}. As AI systems move towards being a collection of containerized microservices and distributed training pipelines there is a greater risk that the model which has been approved is not the model which was deployed.
+
+Blockchain-based ledgers are a commonly cited class of solution to this problem \cite{saleh2024, singh2025}. A typical design anchors hashes of model versions and inference logs to a permissioned ledger, enforces access control through smart contracts, and uses Byzantine Fault Tolerant (BFT) consensus mechanisms such as PBFT or Raft to manage both the writing of data onto the chain and the aggregation step of federated learning. Such a design offers a genuinely useful property: a group of participants agreeing on a sequence of events that no individual among them can unilaterally rewrite.
+
+Our starting observation, developed in our team's earlier research pitch \cite{treo2026}, is that this property is narrower than it is often sold as, and that it bundles two features which do not need to travel together: decentralized \emph{trust} in a decision, and complete \emph{replication} of the data that decision concerns. A replicated ledger with BFT consensus guarantees agreement on an ordered history; it does not, by itself, guarantee that a hash being agreed upon corresponds to anything real, nor that a model was actually trained on the data it claims. Most published security analyses of blockchain-anchored AI governance also concentrate on tampering, repudiation, and unauthorized access, while largely leaving aside attacks that target a model once it is already serving predictions, such as model extraction and adversarial examples.
+
+In this paper we present a system. Decentralised Cryptographic Integrity (DCI) \cite{treo2026} is a trust architecture that leverages multisignature quorum voting, hardware attestation, distributed Merkle integrity trees, and quorum verification to provide a decentralised trust architecture without decentralising data. We implemented and tested the cryptographic, consensus and logging layer. This was carried out on a real five node cluster (1 coordinator + 4 validator nodes), to understand what this comparatively lightweight mechanism can and cannot provide relative to a blockchain-anchored design. The prototype uses a consensus mechanism based on a 3-of-4 quorum of independently produced digital signatures -- an aggregated multisignature scheme, not a cryptographic threshold-signature construction in the formal sense, a distinction we return to in Section~8. This replaces replicated-ledger consensus with a signed quorum approach, combined with a simple advisory auto-enforcement system that a human approves or rejects in place of smart-contract policy enforcement. The system also adds two mechanisms not typically present in blockchain-anchored designs: independent re-fetching and re-hashing of the model and dataset content actually being voted on, and a governance layer that lets datasets be approved by the cluster through the same consensus used for models. It should be noted that in this prototype the hardware attestation layer has not been implemented as part of the complete DCI vision.
+
+We present 5 claims regarding DCI, each supported by a specific part of the evidence presented below. Firstly, we claim DCI's architecture achieves meaningful security properties through a less complex method of distributing trust, which allows DCI to not have to duplicate data (Sections 3-4). Secondly, we claim DCI detects representative classes of attack against model and dataset provenance, which we demonstrate by constructing and running three such attacks directly against our live cluster, derived from the STRIDE and MITRE ATLAS analysis in Section~6.2, rather than from a prior published benchmark. DCI also handles validator corruption and rogue deployment as mentioned in \cite{treo2026} (Section 6-7). Thirdly, we claim DCI has an end-to-end deployment decision time of less than half a second in practice (Section 7). Fourthly, we claim there exists a class of guarantees (proof that a model was trained on its claimed dataset) that this architecture does not yet provide. To fully close this gap hardware attestation must be implemented, which this prototype does not do (Section 8). Lastly, we claim by doing a qualitative STRIDE and MITRE ATLAS threat analysis, as suggested in \cite{treo2026}, it can be seen where the guarantees are and are not provided in the prototype (Section 6.2).
+
+The remaining sections are organized as follows. In section 2 we review the state-of-the-art in blockchain-AI security, threshold crypto, zero trust architecture, and hardware attestation. In section 3 we outline our key observations and design goals. In section 4 we introduce our DCI architecture, including its key components including the confidentiality attribute of \cite{treo2026}. Section 5 describes the formalisations of DCI. We present algorithms and equations which define the cryptographic and consensus mechanisms of DCI. In section 6 we describe how DCI has been applied within a real-world use-case. We describe the threat model and carry out a STRIDE/MITRE ATLAS analysis. Section 7 presents our experimental results. Finally, section 8 discusses our findings and limitations, including the specific gaps identified in external review. Our work concludes in section 9 with future work.
+
+\section{Related Work}
+\label{sec:related}
+
+Our solution falls into the area of blockchain-based provenance for AI. A typical design in this space uses a permissioned ledger to store hashes for model revisions and request metadata, smart contracts for access control, and BFT consensus mechanisms (PBFT and Raft are the most commonly considered pair) for data ingestion into the ledger and coordination of federated aggregation. Published accounts of such systems tend to report results in relative rather than absolute terms, for instance latency increases of roughly 8--15\% from anchoring request metadata on-chain, and a qualitative trade-off in which PBFT's stronger fault tolerance comes at the cost of higher confirmation latency relative to Raft, generally without an attached absolute figure for the gap. Sharding and batching are frequently cited as reducing this overhead, again typically without supporting data. This pattern -- credible qualitative claims without an accompanying reproducible, absolute baseline -- is one of the gaps in the literature this paper tries to avoid repeating in its own evaluation (Section 7). A comprehensive review by Saleh shows that a decentralised approach using blockchain reduces the risk of having single points of failure by distributing AI models \cite{saleh2024}. However, the issue of overhead due to replication still remains. The systematic review by Singh et al also demonstrates that complexity and overhead due to consensus remains a common theme in this field \cite{singh2025}. Multiple papers have addressed AI provenance for models and infrastructure \cite{adeyinka2025} \cite{guntupalli2025}. This shows that the issue is acknowledged as a real problem.
+
+We review three further bodies of literature relevant to the design choices in Section~4 and the threat analysis in Section~6.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{Threshold cryptography and multisignature aggregation.} DCI's quorum voting is a multisignature scheme: the coordinator aggregates $\theta$ or more independently produced RSA signatures over the same content before treating a proposal as approved. This is a weaker, more easily implemented primitive than a true cryptographic threshold-signature scheme, in which a single joint signature is constructed via distributed key-splitting such that no subset smaller than $\theta$ of parties can produce a valid signature at all. A formal definition of threshold digital signature schemes is given by Peng et al. \cite{peng2025}, a survey of various implementations of threshold schemes across RSA, Elliptic Curve Digital Signature Algorithm (ECDSA) and Boneh-Lynn-Shacham (BLS) constructions. We draw on this survey's security intuition, rather than its formal construction, to motivate DCI's $3$-of-$4$ quorum size in Section~6.2: just as fewer than $\theta$ corrupted parties cannot produce a valid joint signature under a true threshold scheme, fewer than 3 validators cannot assemble the set of independently signed approvals DCI's coordinator requires. We return to this distinction explicitly in Section~8, since claiming the stronger cryptographic guarantee without implementing it would overstate what the prototype provides.
+
+\item \textbf{Zero-trust and decentralized access control.} Zero trust architecture is defined by the National Institute of Standards and Technology (NIST) as a model where no actors, devices or locations within a network are trusted, and authentication and authorisation must be performed on every request \cite{nist2020}. In DCI we apply this using both network and application level access control (Section 6). Every proposal and vote requires an independently verifiable signature.
+
+\item \textbf{Tamper-evident logging and attestation.} Our audit log is based on the original hash tree design by Merkle \cite{merkle1988}. Attestation is part of the larger DCI vision, and not implemented in this prototype. It is inspired by the work done by Costan and Devadas \cite{costan2016}, formally defining the Intel SGX architecture, and Schnabl et al. \cite{schnabl2025} demonstrating verifiable AI benchmarks using trusted execution environments in 2025. This allows us to allow an external party to verify exactly what model and code was used to produce the outcome, while keeping both secret. Why this feature is not included within our prototype is discussed in section 8.
+\end{itemize}
+
+In section 8 we discuss the message complexity of DCI. PBFT-style consensus protocols require all-to-all communication within every consensus round, which incurs a communication complexity of $O(n^2)$ (where $n$ is the number of participants in the protocol) \cite{castro1999}. This is not a downside of the PBFT protocol, this is the cost to pay to get the guarantee of fault tolerance. We will demonstrate how the star topology of DCI's voting scheme mitigates this problem. Finally in section 6.2 the terminology used for threat modelling with STRIDE is based off the canonical work by Hernan et al. \cite{hernan2006}. The specific tactics outlined for AI are based off those presented in the MITRE ATLAS \cite{mitreatlas2021}. These are outlined in \cite{treo2026} as a suggested approach to threat modelling within DCI.
+
+\section{Key Observations and Design Objectives}
+\label{sec:observations}
+
+Reading typical blockchain-anchored designs for AI governance closely against the problem they are meant to solve, and against the architecture proposed in \cite{treo2026}, surfaces several gaps that motivated DCI's design.
+
+\begin{itemize}[leftmargin=*]
+\item Model hashes are stored on the blockchain to prove their immutability, but this alone does not prove that they actually refer to any meaningful content. Writing a hash to a ledger does not involve independently re-deriving it from the artifact it supposedly represents.
+\item The certificate constructed from signed approvals will only be as trustworthy as the content that each signature refers to. A vote may only sign the actual approval and proposal ID meaning a malicious coordinator can change the content of the certificate after receiving valid signatures.
+\item Having full BFT copies of every change made to the ledger and the data it references is costly. As the content of an approved record will never change there is no need to replicate the actual model to every peer. This sacrifices the confidentiality of the data for a guarantee of decentralization which is not needed as the decision, not data, requires decentralization.
+\item Data governance is usually handled as a one off process outside of the system. Most such designs provide no built-in mechanism to collectively and verifiably approve a dataset by the cluster, the same way a model is approved.
+\end{itemize}
+
+From these observations, DCI is designed around six objectives, extending the five identified in \cite{treo2026}: (1) bind every signed vote to the exact content it approves, not merely to a decision; (2) independently verify that a claimed artifact hash corresponds to real, fetchable content; (3) decentralize the approval decision while deliberately centralizing routine ledger writes and artifact storage, paying threshold-cryptography and BFT-style costs only where they are needed; (4) extend quorum-based governance to datasets, not only models, through the same machinery; (5) keep the underlying model and dataset content out of the replicated audit trail entirely, so that decentralizing trust does not require decentralizing -- and thereby exposing -- the data itself; and (6) make every claim about what the system guarantees falsifiable against a live, operating cluster rather than a paper design.
+
+\section{DCI Architecture}
+\label{sec:architecture}
+
+There are five Ubuntu 24.04 nodes. One is the coordinator (server). The rest are validator nodes that can also act as proposers. Figure~\ref{fig:architecture} shows how proposals go from being submitted to being independently verified and voted on by a quorum and recorded in an audit log.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_architecture.png}
+\caption{Proposal lifecycle in a DCI. Any validator can submit a proposal. A proposal is accepted when 3 out of the 4 validators independently sign the hash of the proposal content. The audit log is only written by the coordinator but checked by all validators every 60 seconds.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Actors and Topology}
+The coordinator has an Application Programming Interface (API) exposed on port 5000 and can only be accessed using Internet Protocol (IP) addresses from the four validators (as defined by firewall rules). Three states are stored at the coordinator: the proposal store, Merkle audit log and approved dataset store (see Section 4.4). The validator nodes each have their own API exposed on port 5001 and can only be accessed by the coordinator. Each node will also have their own RSA private key. Any of the validator nodes can submit a proposal and vote for their own proposal.
+
+A proposal can be approved once three of the four validators have approved. The proposal is resolved immediately as soon as either three approvals are received, or it becomes mathematically impossible to receive three approvals.
+
+\subsection{Cryptographic Foundation}
+All signatures are generated using RSA-2048 and Public-Key Cryptography Standards \#1 version 1.5 (PKCS\#1v1.5) padding with Secure Hash Algorithm 256-bit (SHA-256). Proposers sign the full proposal content. Validators sign tuples consisting of $(\mathit{proposal\_id}, \mathit{vote}, \mathit{content\_hash})$, where content hash refers to the model hash of a deployment proposal or dataset hash of a governance proposal. Previously we only used $(\mathit{proposal\_id}, \mathit{vote})$ to ensure that we knew who had voted how. However, a maliciously acting coordinator could collect three valid approve signatures for the same content. They could then construct a certificate for different content. All signatures would validate, as they were not signing any content. By binding votes to content hashes we close this loophole. Note that the content hash is based on our record of the content stored within the coordinator, not a value supplied by the voter (Algorithm~\ref{alg:vote}). The 3-of-4 threshold is a multisignature quorum rule motivated by the security intuition behind threshold signature theory \cite{peng2025}, though it is implemented as aggregation of independent RSA signatures rather than a true cryptographic threshold-signature construction (see Section~8 for this distinction). We can be certain that the certificate has meaning due to the fact that less than three colluding validators cannot assemble the set of independent signatures a certificate requires.
+
+\subsection{Independent Artifact Verification}
+Prior to this, model hashes and dataset hashes were simply claims. That is, they are properly formatted strings that have been cryptographically committed to via a signature, but there was no verification that they actually existed. By giving deployment proposals a model Uniform Resource Locator (URL) field and governance proposals a dataset URL field, each validator can download the content independently and verify it by hashing it. If the hashes do not match, the proposal will fail. This is the point at which DCI verifies that a claimed hash refers to content that can actually be retrieved, rather than trusting a signature over an arbitrary value.
+
+\subsection{Dataset Governance}
+The second type of proposal, $\mathit{type}=\mathit{dataset}$, will run through the same propose, vote and quorum steps as outlined above. However, instead of deployment, we will add $(\mathit{dataset\_name}, \mathit{dataset\_hash})$ to our stored registry of datasets. For a deployment proposal, we can now verify that the dataset hash actually matches the approved hash for that dataset name within our registry. If a proposer tries to use a dataset name which has been genuinely approved but with a different hash, they will be caught. As the expensive process of retrieving and rehashing the actual content is only done once when the dataset is being added to governance, any further proposals to deploy a model using that dataset will simply be a cheap verification.
+
+\subsection{Confidentiality Through Non-Replication of Data}
+An important component of the architecture proposed in \cite{treo2026} is ensuring decentralization of trust but not data. In DCI, this is ensured through design. All leaves within the Merkle tree (Section 4.6) contain information about hashes, signatures and some minimal structured information, such as proposal ID, dataset name and certificate. They do not contain information about the actual model or data. The items represented by each hash are retrieved on-demand by each validator from one source (Section 4.3). This means there is no duplication of these items within the replicated log that has been cross-signed. This provides a completely different method of ensuring confidentiality than systems that use a replicated ledger to store the full transaction details. Here, the audit trail is fully decentralized and tamper evident whilst the items being audited are stored in one place and have separate access controls.
+
+\subsection{Merkle Audit Log and Its Honest Limit}
+Each proposal, voting resolution and dataset approval is added as a leaf node to a stored Merkle tree. Every 60 seconds the coordinator will push all of its leaves, and the new root, to each of the four validators. Each validator will calculate the root, confirm that previous leaves they have seen form an unchanging prefix, and sign. The approval itself is decentralised since it relies on three independent keys that the coordinator doesn't hold, however the ledger itself is not decentralised with the coordinator being the only write source. Any tampering will only be discovered after syncing. Table~\ref{tab:design} shows a summary of the design choices made for this component and the other main components.
+
+\begin{table}[!t]
+\centering
+\caption{Design rationale of the main DCI components}
+\label{tab:design}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}p{1.8cm}p{2.6cm}p{2.6cm}@{}}
+\toprule
+Component & Decentralized guarantee & Centralized / trusted element \\
+\midrule
+Approval decision & 3 independently held keys required; coordinator cannot forge & Coordinator proposes quorum outcome \\
+Audit log & Every validator cross-verifies root every 60s & Coordinator is sole writer between syncs \\
+Dataset registry & Entries only created via quorum-approved governance proposals & Registry read live from coordinator, not re-derived from verified leaves \\
+Artifact hashes \& confidentiality & Independently re-fetched and re-hashed by every validator; never copied into the shared log & Hosting of the artifact itself, at a single location \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Toward Hardware-Based Attestation}
+The complete DCI architecture described in \cite{treo2026} includes a fourth pillar of the system; using hardware attestation, to provide evidence that the signing validator used a specific piece of unaltered code running on attestable hardware to create the artifact/check result being signed. This is something that cannot be achieved using only signatures. Recent work shows that this is now becoming possible for AI workloads. Schnabl et al \cite{schnabl2025} show that using a Trusted Execution Environment (TEE) it is possible to run a benchmark in a trusted execution environment and produce a result that can be verified by a third-party to be coming from a specific model/code path. This is possible without the verifying party ever having access to the model weights. This is based on the hardware isolation \& attestation provided by Intel Software Guard Extensions (SGX) \cite{costan2016}. This prototype does not include this feature. The 5 nodes tested in section 7 are all commodity cloud Virtual Machines (VMs) and do not have any attestable TEE hardware available to them. In section 8.3 we discuss what would and wouldn't be gained from including this feature. This is the most impactful missing feature in terms of the architecture \cite{treo2026}.
+
+\subsection{Operations and Deployment}
+All processes on all nodes are running under systemd. Automatic recovery and run at boot time have been enabled. During testing we sent a SIGKILL to an active unit and the process automatically recovered with a new process id in around 2 seconds.
+
+\section{Methodology: Formalizing Consensus and Verification}
+\label{sec:methodology}
+
+Here we give concrete representations of the processes described in section 4 through algorithms and mathematical expressions. This will provide a basis for our security claims in section 8.
+
+\subsection{Vote Verification and Quorum Resolution}
+
+Let $P$ denote a proposal with identifier $\mathit{id}(P)$, type $\tau(P)\in\{\mathit{model},\mathit{dataset}\}$, and content hash
+\begin{equation}
+h(P) = \begin{cases} \mathit{model\_hash}(P), & \tau(P) = \mathit{model} \\ \mathit{dataset\_hash}(P), & \tau(P) = \mathit{dataset}. \end{cases}
+\label{eq:binding}
+\end{equation}
+
+A validator $v$ casts a vote $a \in \{\mathit{approve}, \mathit{reject}\}$ by producing a signature
+\begin{equation}
+\sigma_v = \mathrm{Sign}_{sk_v}\big(\mathit{id}(P) \,\|\, a \,\|\, h(P)\big),
+\label{eq:signvote}
+\end{equation}
+where $sk_v$ is $v$'s private key and $\|$ denotes concatenation of the canonicalized fields. The coordinator accepts $\sigma_v$ only if
+\begin{equation}
+\mathrm{Verify}_{pk_v}\big(\sigma_v,\ \mathit{id}(P) \,\|\, a \,\|\, h(P)_{\mathrm{stored}}\big) = \mathrm{true},
+\label{eq:verifyvote}
+\end{equation}
+where $h(P)_{\mathrm{stored}}$ is read from the coordinator's own record of $P$, never from a caller-supplied value. Algorithm~\ref{alg:vote} specifies the full accept/resolve procedure, including the early-exit quorum rule.
+
+\begin{algorithm}
+\caption{Vote Verification and Early-Exit Quorum Resolution}
+\label{alg:vote}
+\begin{algorithmic}[1]
+\Require Proposal $P$ (status $\mathit{pending}$), vote $a$ from validator $v$, signature $\sigma_v$, threshold $\theta=3$, total validators $n=4$
+\Ensure Updated status of $P$ ($\mathit{pending}$, $\mathit{deployed}$, or $\mathit{rejected}$) and, on $\mathit{deployed}$, a certificate $C$
+\State $h \gets h(P)_{\mathrm{stored}}$ \Comment{reconstructed from the coordinator's own record, Eq.~\ref{eq:binding}}
+\State $m \gets \mathit{id}(P) \,\|\, a \,\|\, h$
+\If{$\mathrm{Verify}_{pk_v}(\sigma_v, m) = \mathrm{false}$}
+    \State \Return \textsc{Reject-Signature}
+\EndIf
+\If{$v$ has already voted on $P$}
+    \State \Return \textsc{Already-Voted}
+\EndIf
+\State record $(v, a, \sigma_v)$ against $P$
+\State $k \gets$ number of recorded $\mathit{approve}$ votes on $P$
+\State $r \gets n - |\mathit{votes}(P)|$ \Comment{remaining uncast votes}
+\If{$k \geq \theta$}
+    \State $C \gets \{(v_i, \sigma_{v_i}) : a_{v_i} = \mathit{approve}\} \cup \{\mathit{id}(P), h, \theta, t_{\mathrm{now}}\}$
+    \State $\mathit{status}(P) \gets \mathit{deployed}$; append $C$ and $P$ to Merkle log
+    \State \Return $(\mathit{deployed}, C)$
+\ElsIf{$k + r < \theta$}
+    \State $\mathit{status}(P) \gets \mathit{rejected}$; append decision to Merkle log
+    \State \Return $(\mathit{rejected}, \varnothing)$
+\Else
+    \State \Return $(\mathit{pending}, \varnothing)$
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Independent Artifact Verification}
+
+For a claimed hash $h_c$ and a reference URL $u$, each validator independently computes
+\begin{equation}
+h_a = \mathrm{SHA\text{-}256}\big(\mathrm{Fetch}(u)\big)
+\label{eq:artifact}
+\end{equation}
+and accepts the claim only if $h_a = h_c$. Algorithm~\ref{alg:artifact} is run once per validator per proposal, independently -- no validator trusts another validator's result.
+
+\begin{algorithm}
+\caption{Independent Artifact Hash Verification}
+\label{alg:artifact}
+\begin{algorithmic}[1]
+\Require Claimed hash $h_c$, reference URL $u$, timeout $T$
+\Ensure Boolean verification result and a human-readable reason on failure
+\If{$u$ is empty}
+    \State \Return (\textsc{false}, ``Missing URL'')
+\EndIf
+\State $b \gets \mathrm{Fetch}(u, T)$ \Comment{network failure or timeout caught and returned as a reason}
+\If{fetch failed}
+    \State \Return (\textsc{false}, ``Could not fetch/hash artifact'')
+\EndIf
+\State $h_a \gets \mathrm{SHA\text{-}256}(b)$
+\If{$h_a \neq h_c$}
+    \State \Return (\textsc{false}, ``Content hash mismatch: expected $h_c$, got $h_a$'')
+\EndIf
+\State \Return (\textsc{true}, ``Verified'')
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Dataset Registry Lookup}
+
+Let $R: \mathit{names} \rightarrow \mathit{hashes}$ denote the approved-dataset registry maintained by the coordinator, populated only by resolutions of Algorithm~\ref{alg:vote} on $\tau(P)=\mathit{dataset}$ proposals. For a model proposal $P$ claiming dataset name $n_P$ and hash $h_P$, the registry check is
+\begin{equation}
+\mathrm{Approved}(P) =
+\begin{cases}
+\mathrm{true}, & n_P \in \mathrm{dom}(R) \ \wedge\ R(n_P) = h_P \\
+\mathrm{false}, & \text{otherwise.}
+\end{cases}
+\label{eq:registry}
+\end{equation}
+This closes the specific gap where a proposer names an approved dataset while substituting a different hash: such a proposal satisfies $n_P \in \mathrm{dom}(R)$ but fails $R(n_P) = h_P$, and is rejected by Eq.~\ref{eq:registry} regardless of signature validity.
+
+\subsection{Merkle Log Construction and Cross-Verification}
+
+Each leaf $\ell_i$ is $\mathrm{SHA\text{-}256}$ of its canonicalized data payload. The root over leaves $\ell_1,\dots,\ell_m$ is computed recursively:
+\begin{equation}
+\mathrm{Root}(\ell_1,\dots,\ell_m) =
+\begin{cases}
+\ell_1, & m = 1 \\
+\mathrm{Root}\big(H(\ell_1,\ell_2),\, H(\ell_3,\ell_4),\, \dots\big), & m > 1,
+\end{cases}
+\label{eq:merkleroot}
+\end{equation}
+where $H(x,y) = \mathrm{SHA\text{-}256}(x \,\|\, y)$, and the final leaf is duplicated when $m$ is odd at a given level, following Merkle's original authentication-tree construction \cite{merkle1988}. Algorithm~\ref{alg:merkle} specifies the periodic cross-verification each validator performs independently of the proposal/vote path.
+
+\begin{algorithm}
+\caption{Periodic Merkle Cross-Verification (run every 60s by each validator)}
+\label{alg:merkle}
+\begin{algorithmic}[1]
+\Require Previously accepted leaf set $L_{\mathrm{prev}}$ and root $\rho_{\mathrm{prev}}$ (local state), incoming $(L_{\mathrm{new}}, \rho_{\mathrm{new}})$ from the coordinator
+\Ensure Accept/reject decision and an alert on mismatch
+\If{$L_{\mathrm{new}} = \varnothing$ and $\rho_{\mathrm{new}} = \mathrm{null}$}
+    \State \Return (\textsc{accepted}, no alert) \Comment{legitimate empty-log state}
+\EndIf
+\State $\hat{\rho} \gets \mathrm{Root}(L_{\mathrm{new}})$ via Eq.~\ref{eq:merkleroot}
+\If{$\hat{\rho} \neq \rho_{\mathrm{new}}$}
+    \State \Return (\textsc{rejected}, ``root mismatch: claimed $\rho_{\mathrm{new}}$, recomputed $\hat{\rho}$'')
+\EndIf
+\If{$L_{\mathrm{prev}}$ is not a prefix of $L_{\mathrm{new}}$}
+    \State \Return (\textsc{rejected}, ``previously-seen leaves altered'')
+\EndIf
+\State $L_{\mathrm{prev}} \gets L_{\mathrm{new}}$; $\rho_{\mathrm{prev}} \gets \rho_{\mathrm{new}}$; sign $\rho_{\mathrm{new}}$
+\State \Return (\textsc{accepted}, no alert)
+\end{algorithmic}
+\end{algorithm}
+
+\section{Use Case and Threat Model}
+\label{sec:usecase}
+
+The system was deployed onto 5 VMs on Hetzner Cloud, Ubuntu 24.04. 1 Coordinator + 4 Validators. All were connected through the actual public internet, and firewall rules were configured so that only the correct API was allowed to be accessed from each node (see section 4.1). This was an actual working cluster, not a local simulation. All results in section 7 were achieved by actually making Hypertext Transfer Protocol (HTTP) requests between different physical machines.
+
+\subsection{Live Attack Scenarios}
+
+We constructed three attack scenarios directly from the STRIDE and MITRE ATLAS analysis in Section~6.2, chosen to exercise the three mechanisms central to DCI's design: dataset-registry verification, dual network/application access control, and Merkle-log cross-verification. Each was executed live against the running cluster, not simulated.
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{Data poisoning / content tampering:} The attacker submits a hash for some false content but claims they are using the name of an authorised dataset. This attempts to make the system act as if unauthorised / tampered data has been authorised by governance.
+\item \textbf{Unauthorised access / unauthorised deployment attempt:} An entity that is not trusted within the cluster (not allowlisted IP or no valid session auth) tries to access the coordinator API, validator API or raw JavaScript Object Notation (JSON) of the dashboard. This falls under the ``unauthorised deployment attempts'' category in \cite{treo2026}.
+\item \textbf{Tamper audit log:} A fake Merkle sync payload (with fake leaf and wrong root) is sent directly to the validator. This attempts to trick it into signing a history it hasn't validated itself.
+\end{itemize}
+
+Section~7.2 reports each scenario's outcome against the live cluster. We report these as a direct test of DCI's own claimed mechanisms rather than as a benchmark against any specific prior system, since we did not have access to a comparable blockchain-anchored implementation to run the same scenarios against under matched conditions (Section~8.4).
+
+\subsection{STRIDE and MITRE ATLAS Threat Analysis}
+
+In addition to the scenarios discussed in section 6.1, we have also performed a qualitative threat analysis of our system as described in \cite{treo2026}, using STRIDE \cite{hernan2006} and MITRE ATLAS \cite{mitreatlas2021}. This includes scenarios where the integrity of the model is compromised, and where the validator has been compromised, as highlighted in \cite{treo2026}.
+
+\textbf{STRIDE.} Spoofing attacks are prevented by forcing all proposals and votes to be signed using an RSA signature that can be verified using a static key distribution. A participant cannot impersonate another unless they have access to their private key. Tampering attacks are mitigated by ensuring that all votes are signed using the hash of the exact content they are approving (Eq.~\ref{eq:signvote}), so certificates cannot be changed after they have been signed. The audit log is also verified by all validators every sixty seconds (Algorithm~\ref{alg:merkle}), so any tampering will be noticed at the next validation. Repudiation attacks are prevented by signing all transactions; resolved certificates contain the individual signatures of each validator who approved. Privilege escalation is prevented by using a quorum threshold (Algorithm~\ref{alg:vote}). The coordinator cannot produce the three independent signatures required for deployment, and cannot approve anything on its own. Information disclosure and denial of service are the two threats that this analysis identifies as real and currently open: communication between nodes is not encrypted, and no endpoint enforces rate limiting. We report these openly as limitations rather than implemented guarantees.
+
+\textbf{Validator Compromise.} This attack, explicitly described in \cite{treo2026}, was not exercised as one of the three live scenarios in Section~6.1; it is addressed here as a structural, analytical argument rather than a staged live test. DCI's quorum rule means that fewer than 3 of the 4 validators cannot, on their own, assemble the set of independently signed approvals a certificate requires (Algorithm~\ref{alg:vote}); this is a property of the aggregation rule itself, not a cryptographic threshold-signature guarantee in the sense formalized by Peng et al. \cite{peng2025} (see Section~8 for this distinction). A single compromised validator cannot create a deployment certificate on its own, but may submit false votes; each vote within a certificate is individually traceable, since every vote is a named, non-repudiable signature (Equation~\ref{eq:signvote}). The limit of this guarantee is also structural: if three of the four validators are compromised simultaneously, the quorum rule is defeated, which is the same fundamental limit any $\theta$-of-$n$ voting scheme has, not something specific to DCI. We did not stage a live multi-validator compromise test for this evaluation; this is reported as an analytical result, and closing it with a live, fault-injected test is identified as future work (Section~9).
+
+\textbf{MITRE ATLAS.} The most relevant tactics for DCI are those related to Machine Learning (ML) supply chain attacks, such as poising or substitution of training data or model artifacts prior to deployment, alongside unauthorized access to these artifacts and metadata. These are directly covered by our scenarios in section 6.1, using the dataset governance registry (Eq.~\ref{eq:registry}), independent re-hashing of artifacts (Eq.~\ref{eq:artifact}), and dual network/application access control described above. Tactics that aim to attack models after they have been deployed (e.g., model evasion, model extraction, and inference interface exfiltration) cannot be addressed by our study as DCI only allows models to be approved for deployment, and does not provide an inference service endpoint. Therefore, while DCI makes claims about provenance and governance during deployment, this should not be considered as providing a full AI security control for models throughout their operational lifespan.
+
+\section{Experimentation Results}
+\label{sec:results}
+
+These results are taken from our live 5-node cluster (see Section 6). The latencies shown have been obtained using a benchmarking driver running on the coordinator node. This measures the time taken to perform an actual HTTP call to the validator API's using a high precision performance counter. This ensures no overhead is incurred due to the calls being made from an external Secure Shell (SSH) session (which can be between 1 and several seconds per call).
+
+\subsection{Latency and Throughput}
+
+The results of Table~\ref{tab:latency} and Figure~\ref{fig:latency} are obtained by running the model deployment path twice (50 trials each), and then the data governance path once (10 trials). Each trial consists of a new proposal, and three automated approvals of this proposal that generate signatures. No delays are introduced to simulate human approval.
+
+\begin{table}[!t]
+\centering
+\caption{Propose-to-quorum-resolution latency, live cluster}
+\label{tab:latency}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Metric & Model deploy, Run 1 ($n{=}50$) & Model deploy, Run 2 ($n{=}50$) & Dataset approval ($n{=}10$) \\
+\midrule
+Mean & 0.320 s & 0.317 s & 0.256 s \\
+Median & 0.320 s & 0.317 s & 0.257 s \\
+95th percentile & 0.346 s & 0.338 s & 0.280 s \\
+Minimum & 0.298 s & 0.287 s & 0.234 s \\
+Maximum & 0.352 s & 0.348 s & 0.280 s \\
+Throughput & 3.12/s & 3.16/s & 3.90/s \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.95\linewidth]{fig_latency.png}
+\caption{Propose-to-quorum-resolution latency across two independent 50-trial model-deployment runs and one 10-trial dataset-approval run. The close agreement between Run~1 and Run~2 supports the measurement capturing a stable property of the protocol rather than single-run noise.}
+\label{fig:latency}
+\end{figure}
+
+Figure~\ref{fig:latency} shows the proposal-to-quorum resolution time for two separate runs of 50 model deployment trials and one run of 10 dataset approvals. The results are very similar between Run 1 and Run 2. This shows that the metric is measuring a consistent aspect of the protocol.
+
+Across all 110 trials (50 + 50 model-deployment trials and 10 dataset-approval trials), every run resolved successfully with no failures, timeouts, or retries. This supports a claim of the form ``under these conditions, with zero simulated human review delay, DCI resolves a deployment decision in roughly a third of a second.'' It does not support a claim of the form ``DCI is $N\times$ faster than a blockchain-anchored design,'' because we did not deploy a controlled blockchain baseline on equivalent infrastructure under the same methodology. Published blockchain-anchored AI-governance systems typically report only relative overhead percentages rather than absolute confirmation times, which means there is no external absolute figure we could divide our own numbers against even if we wanted to; the only methodologically sound comparison is a baseline we build and measure ourselves. We identify this as the most important piece of follow-on work in Section~9.
+
+\subsection{Live Attack-Scenario Results}
+
+Table~\ref{tab:attacks} summarizes the outcome of running each of the three attack scenarios from Section~6.1 against the live DCI cluster.
+
+\begin{table*}[!t]
+\centering
+\caption{Live attack-scenario results against the running cluster}
+\label{tab:attacks}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}p{2.8cm}p{12.0cm}@{}}
+\toprule
+Scenario & DCI live result \\
+\midrule
+Data poisoning & A proposal claiming an approved dataset's name with a substituted hash (valid signature) was rejected at precheck via Eq.~\ref{eq:registry} -- ``dataset\_hash does not match the approved hash'' -- before any vote was cast. \\
+\addlinespace
+Unauthorized access & Direct requests to the coordinator and validator APIs from a non-allowlisted IP received no response at all (firewall-level drop). An unauthenticated request to the dashboard's JSON API returned HTTP 401. Both layers held independently. \\
+\addlinespace
+Log tampering & A fabricated Merkle-sync payload (Algorithm~\ref{alg:merkle}, line 5) was rejected outright, with the root-mismatch alert immediately visible in that validator's integrity status. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+The mechanism differs for each scenario -- a registry lookup, dual network/application access control, and per-validator root recomputation, respectively -- but all three share the same outcome class: the attack is caught before it causes harm, not discovered afterward. These results demonstrate that DCI's own claimed mechanisms behave as specified under live conditions; they are not a comparative benchmark against any other system, since we did not have a second implementation running under matched conditions to compare against (Section~8.4).
+
+\subsection{Operational Reliability}
+
+In addition to being used for benchmarking and attack testing, the cluster had real-world operational data. As of the point it was captured, the VMs that make up the cluster had been running non-stop for 132 days, and all ten systemd units (2 per node, 5 nodes) had not had any restarts except for the one test where we send a SIGKILL to a unit to check we can recover. The Merkle log was approximately 308KB in size. Comparing the hash of the code on the coordinator to the files in the repo showed that the two are identical in terms of bytes, so there has been no hidden change throughout the project.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Message Complexity}
+
+The topology of DCIs is a star topology. This means that reaching consensus requires only $O(n)$ communication (for $n = 4$). Each message will be sent directly to its destination using point-to-point messaging. This is significantly different from the way consensus is reached in a range of PBFT protocols, which require every validator to send a message to every other validator, leading to an overall complexity of $O(n^2)$ \cite{castro1999}. PBFT's greater fault tolerance relative to Raft is understood in the literature to come at the cost of longer confirmation times. In DCI we make this trade-off explicit. We accept that our ledger will be a single writer (see section 4.6), but will never incur this quadratic cost when performing a normal write.
+
+\subsection{Terminology: Multisignature Aggregation Is Not a Threshold-Signature Scheme}
+\label{sec:terminology}
+We use the terms ``quorum'' and ``threshold'' throughout this paper to describe DCI's 3-of-4 approval rule, and we want to be precise about what that rule actually is. DCI's coordinator aggregates independently produced RSA signatures and requires at least 3 of them before treating a proposal as resolved; this is a multisignature scheme. A cryptographic threshold-signature scheme in the formal sense described by Peng et al. \cite{peng2025} is a different and stronger primitive, in which key material itself is split across parties such that fewer than $\theta$ of them cannot construct a valid signature at all, even in principle, without any party's signature being individually distinguishable. DCI's security property (that fewer than 3 validators cannot assemble the signature set a certificate requires) is real, but it rests on the coordinator correctly refusing to resolve a proposal without sufficient signatures, not on a cryptographic impossibility of forging a joint signature. A compromised or malicious coordinator -- which this architecture does not otherwise defend against, see Section~8.3 -- could in principle resolve a proposal without a valid quorum, since nothing prevents it at the protocol level beyond its own code path. Conflating the two would overstate the guarantee; we flag this gap explicitly, following reviewer feedback that identified this imprecision, and identify replacing the aggregation rule with a genuine threshold-signature construction as future work (Section~9).
+
+\subsection{Coordinator Trust and What Remains Unverified}
+\label{sec:coordinator}
+The coordinator is a single point of trust for more than ledger writes. It is the party that reconstructs $h(P)_{\mathrm{stored}}$ for each vote (Eq.~\ref{eq:binding}), decides when a quorum has been reached (Algorithm~\ref{alg:vote}), and pushes the Merkle leaf set validators cross-verify every 60 seconds (Algorithm~\ref{alg:merkle}). This design deliberately centralizes routine writes to avoid full ledger replication (Section~4.5), but it does not eliminate every coordinator-side risk. A coordinator that is compromised, or that behaves maliciously, could in principle present different validators with different views of which votes exist, delay resolving a proposal indefinitely, or refuse to serve the Merkle sync at all; none of these are tested by the live scenarios in Section~7.2, nor are they ruled out by the quorum rule itself, which assumes an honest-but-untrusted coordinator rather than a Byzantine one. We did not conduct fault-injection testing against a deliberately misbehaving coordinator, equivocation between validators, or denial-of-service against the coordinator's availability; these are presented as open limitations rather than claims this prototype has addressed, and we identify formalizing and empirically testing them as a priority for future work (Section~9).
+
+\subsection{What This Evaluation Does and Does Not Establish}
+\label{sec:evaluation-scope}
+This paper's experimental results (Section~7) demonstrate that DCI's own claimed mechanisms -- content-hash binding, independent artifact verification, dataset-registry governance, and Merkle-log cross-verification -- behave as specified under live, adversarial conditions on a real five-node cluster. They do not establish a comparative performance or security advantage over blockchain-anchored designs, since we did not build and measure a controlled blockchain baseline under matched conditions; absolute latency figures for comparable permissioned-chain systems are not reliably available from published literature either, which is itself part of the problem such a baseline would need to solve. We also note, following external review of an earlier draft of this paper, that a 100-trial latency run (50 trials $\times$ 2) combined with 10 dataset-approval trials totals 110 trials, not the 60 we had previously and incorrectly stated when summarizing Section~7.1; Table~\ref{tab:latency} and the corrected count in Section~7.1 reflect the actual number of trials run.
+
+\subsection{The Fundamental Limit: Causal Training Provenance and the Role of Attestation}
+Neither DCI nor any blockchain-anchored design of this kind can prove that a content hash has originated from training on data specified by another hash. A content hash could be validly derived from a real piece of content and an appropriately approved data set whilst the two are entirely unrelated. Proving the causality between two content hashes is a fact related to physical processes (which data was passed into a GPU) and cannot be proven by any signature scheme. This is what the hardware attestation layer provides in \cite{treo2026}. However, this functionality is not provided by our prototype (see Section~4.7). If hardware attestation, as demonstrated by Schnabl et al.\ \cite{schnabl2025} was implemented, a validator could verify that the data being voted on was created by a specific training/packaging process using specific attested hardware. Even if this was implemented this would not provide a complete solution. As there is a documented history of side-channel and implementation flaws with TEEs \cite{costan2016}, attestation would only raise the bar rather than fully close the gap. An alternative less strict mitigation was designed but not implemented. This would involve a data set manifest showing content addressed shards and a signed training log which would be sampled by validators. This would increase the cost to carelessly misrepresent the data but would not provide a solution. By being up front about this limitation we believe this is an important contribution of this paper. This is a limit to all hash and sign provenance schemes including blockchain. This is also the honest reason why the complete architecture presented in \cite{treo2026} hasn't been fully implemented.
+
+\subsection{Scalability Considerations}
+The quorum size in DCI is fixed to be ($n = 4$, $\theta = 3$). From an $O(n)$ message complexity per decision (section 8.1), this mechanism appears to scale well as the number of validators increases compared to all-to-all BFT protocols. However, this has not been considered for larger values of $n$, for concurrent proposal submission, or under adversarial load (e.g., a flood of concurrent proposals as a denial-of-service vector); we have not run fault-injection or concurrency-stress experiments of this kind. This will be considered as part of our future work in section 9.
+
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+The multisignature quorum voting, hashing, and verification components proposed by the Decentralised Cryptographic Integrity architecture in \cite{treo2026} have been implemented and evaluated as a genuinely running 5 node cluster rather than a paper design. Three attack scenarios, constructed directly from a STRIDE and MITRE ATLAS analysis, were run live against the cluster, and each was detected by DCI's mechanisms (Section~7.2). The same analysis identified two threats that remain genuinely open -- information disclosure and denial of service -- and a structural limit on validator-compromise resistance that follows from the quorum rule rather than from a cryptographic threshold-signature guarantee (Section~8.2). Three further properties are provided by the DCI architecture: independent verification that a claimed hash corresponds to real content, cryptographic binding between votes and the exact content they approve, and a decentralized audit trail without replicating the underlying data. We are explicit, following external review, about several things this evaluation does not establish: it does not provide a comparative benchmark against a blockchain-anchored baseline (Section~8.4), it has not empirically tested coordinator compromise, equivocation, or denial-of-service against the coordinator (Section~8.3), and, like any hash-and-sign provenance scheme, it cannot prove a model was causally trained on the data it claims to, since the hardware-attestation layer of \cite{treo2026} was not implemented in this prototype.
+
+Future work falls into six areas. First, and most consequential for the causal-provenance gap in Section~8.5, is implementing the hardware-attestation layer of \cite{treo2026} using TEE primitives such as those demonstrated by Schnabl et al.\ \cite{schnabl2025}. Second, replacing DCI's multisignature aggregation with a genuine cryptographic threshold-signature construction would close the terminology and security gap discussed in Section~8.2. Third, a blockchain baseline deployed on equivalent infrastructure under the same methodology (Section~7.1) would make a real comparative latency and throughput claim possible for the first time. Fourth, empirically testing coordinator compromise, validator equivocation, and denial-of-service against the coordinator (Section~8.3) would move that analysis from structural argument to live evidence, mirroring the treatment the three attack scenarios already received. Fifth, deriving the approved-dataset registry from each validator's own independently verified Merkle leaves, rather than a live coordinator fetch, would close the registry's live-trust window. Finally, we will evaluate DCI's behavior under larger validator counts, concurrent proposal submission, and adversarial/concurrent load, and will address the information-disclosure and denial-of-service gaps identified in Section~6.2 directly.
+
+\appendices
+
+\section{Worked Numerical Example -- Merkle Root Computation}
+\label{sec:appendixa}
+
+This appendix provides a worked example of Eq.~\ref{eq:merkleroot}, included for completeness and reproducibility.
+
+Consider four leaves with (illustrative, truncated) hashes:
+\begin{align*}
+\ell_1 &= \texttt{a1b2c3d4\ldots} \quad (\text{proposal leaf}) \\
+\ell_2 &= \texttt{e5f6a7b8\ldots} \quad (\text{vote-resolution leaf}) \\
+\ell_3 &= \texttt{c9d0e1f2\ldots} \quad (\text{dataset-approval leaf}) \\
+\ell_4 &= \texttt{34567890\ldots} \quad (\text{Merkle-sync acknowledgment leaf})
+\end{align*}
+
+\textbf{Level 1 (pairwise hashing):}
+\begin{align*}
+H_{12} &= \mathrm{SHA\text{-}256}(\ell_1 \,\|\, \ell_2) \\
+H_{34} &= \mathrm{SHA\text{-}256}(\ell_3 \,\|\, \ell_4)
+\end{align*}
+
+\textbf{Level 2 (root):}
+\begin{equation*}
+\rho = \mathrm{SHA\text{-}256}(H_{12} \,\|\, H_{34})
+\end{equation*}
+
+With a fifth leaf $\ell_5$, the second copy of this element is added to produce $(\ell_1, \ell_2), (\ell_3, \ell_4), (\ell_5, \ell_5)$ at level-1, resulting in three intermediate hashes. These are then recursively paired together (again with the final element copied), until we have one final root hash. When a validator receives a proof containing $(\{\ell_1, \ldots, \ell_5\}, \rho')$ they re-calculate the root hash using the same method. To accept a proof, the validator must ensure that $\rho = \rho'$. The validator must also ensure that their own previously accepted leaves $\{\ell_1, \ldots, \ell_4\}$ exist as a prefix to $(\ell_1, \ldots, \ell_5)$ without being modified. If there is a single changed byte in any element of $\ell_i$, this will change all hashes above it in the recursive process, including $\rho$. This means any tampering to any previous leaf in history can be detected during the next sync.
+
+\section{Evidence Archive}
+\label{sec:appendixb}
+
+The raw benchmarking scripts, outputs, the final Merkle log, the accepted data set state, node resource and uptime information, firewall config, and request/response logs during the reproduction of each attack scenario (Section~7.2) can be found in the project repo. They are stored in the folder \texttt{docs/evidence/2026-09-11-pre-shutdown/} and were taken on the day that the cluster described in this paper was shut down.
+
+\section*{Acknowledgment}
+
+This report was prepared with the assistance of Claude (Anthropic), specifically the Claude Sonnet 5 model accessed through Claude Code, an AI-powered research and writing tool. Claude contributed to literature review, source verification, implementation support, and document formatting. The authors maintain full responsibility for all content, analysis, conclusions, and any errors or omissions contained herein.
+
+This report follows academic publishing guidelines regarding AI assistance. In accordance with recommendations from COPE (Committee on Publication Ethics), the Institute of Electrical and Electronics Engineers (IEEE), and major academic publishers, AI tools are not listed as authors but are acknowledged in the Acknowledgment section.
+
+\begin{thebibliography}{99}
+
+\bibitem{adeyinka2025} A. Adeyinka, ``Securing the AI Supply Chain: Using Blockchain For Verifiable AI Model Provenance on Government Clouds,'' \emph{SAMRIDDHI: A Journal of Physical Sciences, Engineering and Technology}, vol. 17, no. 1, 2025. doi:10.18090/samriddhi.v17i01.05
+
+\bibitem{castro1999} M. Castro and B. Liskov, ``Practical Byzantine Fault Tolerance,'' in \emph{Proceedings of the Third USENIX Symposium on Operating Systems Design and Implementation (OSDI)}, New Orleans, LA, USA, Feb. 22--25, 1999, pp. 173--186.
+
+\bibitem{costan2016} V. Costan and S. Devadas, ``Intel SGX Explained,'' \emph{IACR Cryptology ePrint Archive}, vol. 2016, no. 086, pp. 1--118, 2016.
+
+\bibitem{guntupalli2025} R. Guntupalli, ``Cloud-Native AI: Challenges and Opportunities in Infrastructure Security,'' in \emph{2025 International Conference on Artificial Intelligence and Machine Vision (AIMV)}, 2025.
+
+\bibitem{hernan2006} S. Hernan, S. Lambert, T. Ostwald, and A. Shostack, ``Uncover Security Design Flaws Using the STRIDE Approach,'' \emph{MSDN Magazine}, Nov. 2006.
+
+\bibitem{merkle1988} R. C. Merkle, ``A Digital Signature Based on a Conventional Encryption Function,'' in \emph{Advances in Cryptology -- CRYPTO '87}, Lecture Notes in Computer Science, vol. 293, Springer, 1988, pp. 369--378.
+
+\bibitem{mitreatlas2021} MITRE Corporation, ``MITRE ATLAS: Adversarial Threat Landscape for Artificial-Intelligence Systems,'' 2021. [Online]. Available: https://atlas.mitre.org
+
+\bibitem{nist2020} S. Rose, O. Borchert, S. Mitchell, and S. Connelly, \emph{Zero Trust Architecture}, NIST Special Publication 800-207, National Institute of Standards and Technology, Gaithersburg, MD, 2020. doi:10.6028/NIST.SP.800-207
+
+\bibitem{peng2025} Y. Peng, Q. Feng, D. He, and M. Luo, ``A Survey on Threshold Digital Signature Schemes,'' \emph{Frontiers of Computer Science}, vol. 20, no. 4, 2025. doi:10.1007/s11704-025-41297-1
+
+\bibitem{saleh2024} A. M. Shamsan Saleh, ``Blockchain for secure and decentralized artificial intelligence in cybersecurity: A comprehensive review,'' \emph{Blockchain: Research and Applications}, vol. 5, no. 3, p. 100193, 2024. doi:10.1016/j.bcra.2024.100193
+
+\bibitem{schnabl2025} C. Schnabl, D. Hugenroth, B. Marino, and A. R. Beresford, ``Attestable Audits: Verifiable AI Safety Benchmarks Using Trusted Execution Environments,'' in \emph{Proceedings of the 42nd International Conference on Machine Learning (ICML)}, 2025.
+
+\bibitem{singh2025} J. Singh, S. Bharany, S. Rani, A. U. Rehman, B. M. Taye, R. Pant, and U. Kaur, ``A Systematic Review of Blockchain, AI, and Cloud Integration for Secure Digital Ecosystems,'' \emph{International Journal of Networked and Distributed Computing}, vol. 13, no. 2, Art. 28, 2025. doi:10.1007/s44227-025-00072-1
+
+\bibitem{treo2026} E. Abrar, R. S. Abbas, M. R. Al Mamun, B. R. Eapen, and R. Sahay, ``Decentralized Cryptographic Integrity for Cloud Native AI Security,'' TREO Talks, 47th International Conference on Information Systems (ICIS 2026).
+
+\end{thebibliography}
+
+\end{document}
